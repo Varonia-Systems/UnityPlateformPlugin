@@ -42,11 +42,11 @@ namespace VaroniaBackOffice
             // sinon une adresse vide part en résolution DNS et finit sur la machine locale.
             if (cfg == null || string.IsNullOrEmpty(cfg.MQTT_ServerIP))
             {
-                Debug.Log("#[MQTT] Aucun serveur MQTT configuré — connexion ignorée.");
+                VaroniaLog.Log("#[MQTT] Aucun serveur MQTT configuré — connexion ignorée.");
                 return;
             }
 
-            Debug.Log("#[MQTT] Config received via Event. Initializing connection...");
+            VaroniaLog.Log("#[MQTT] Config received via Event. Initializing connection...");
             this.brokerAddress = cfg.MQTT_ServerIP;
 
             // Connexion lancée en tâche de fond (voir M2MqttUnityClient) : le démarrage du jeu
@@ -59,7 +59,7 @@ namespace VaroniaBackOffice
         protected override void OnConnected()
         {
             base.OnConnected();
-            Debug.Log("#<color=Green>[Back Office Varonia] Successfully connected to the broker</color>");
+            VaroniaLog.Log("#<color=Green>[Back Office Varonia] Successfully connected to the broker</color>");
             SoftState = ESoftState.GAME_LAUNCHED;
 
             // OnConnected est rappelé à CHAQUE reconnexion : sans arrêt de la précédente, les
@@ -213,7 +213,7 @@ namespace VaroniaBackOffice
         public void SetSoftState(ESoftState eSoft)
         {
             PublishMsg(JsonConvert.SerializeObject(new MQTT_Payload() { sMethod = "SET_SOFTSTATE", CallerDeviceID = BackOfficeVaronia.Instance.config.MQTT_IDClient, Items = { { "SoftState", eSoft } } }));
-//            Debug.Log($"[MQTT] Published SoftState: {eSoft}");
+//            VaroniaLog.Log($"[MQTT] Published SoftState: {eSoft}");
             // Transition vers GAME_INPARTY = début de mission. On teste la transition (et pas l'état)
             // car le ping (UpConnection) re-publie le même état chaque seconde → pas de ré-armement.
             if (eSoft == ESoftState.GAME_INPARTY && SoftState != ESoftState.GAME_INPARTY)

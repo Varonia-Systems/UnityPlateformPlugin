@@ -86,7 +86,7 @@ namespace UnityEngine.XR.OpenXR.Features.Interactions
         {
             if (!OpenXRRuntime.IsExtensionEnabled(extensionString))
             {
-                Debug.Log($"{extensionString} not supported!");
+                VaroniaLog.Log($"{extensionString} not supported!");
                 return false;
             }
             

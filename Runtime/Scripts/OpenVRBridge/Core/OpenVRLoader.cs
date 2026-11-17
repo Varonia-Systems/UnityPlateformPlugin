@@ -33,7 +33,7 @@ namespace VaroniaBackOffice
             {
                 IntPtr handle = LoadLibrary(finalPath);
                 if (handle != IntPtr.Zero)
-                    Debug.Log($"<color=green>[VRBridge] DLL chargée de force : {finalPath}</color>");
+                    VaroniaLog.Log($"<color=green>[VRBridge] DLL chargée de force : {finalPath}</color>");
                 else
                     Debug.LogError($"[VRBridge] Échec LoadLibrary sur : {finalPath}");
             }

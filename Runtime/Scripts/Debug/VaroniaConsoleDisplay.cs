@@ -189,6 +189,7 @@ namespace VaroniaBackOffice
 
         private void Awake()
         {
+            if (GlobalConfig.IsPulsarStreamer()) { enabled = false; return; } // Pulsar : pas d'UI de debug
             _logPath = GetLogPath();
         }
 
@@ -347,7 +348,7 @@ namespace VaroniaBackOffice
                 if (_f12HoldTime >= F12HoldThreshold && !_f12HoldFired)
                 {
                     _f12HoldFired = true;
-                    Debug.Log("[VaroniaConsole] Test log — " + DateTime.Now.ToString("HH:mm:ss"));
+                    VaroniaLog.Log("[VaroniaConsole] Test log — " + DateTime.Now.ToString("HH:mm:ss"));
                     Debug.LogWarning("[VaroniaConsole] Test warning — " + DateTime.Now.ToString("HH:mm:ss"));
                     Debug.LogError("[VaroniaConsole] Test error — " + DateTime.Now.ToString("HH:mm:ss"));
                 }
@@ -397,7 +398,7 @@ namespace VaroniaBackOffice
             {
                 var bo = BackOfficeVaronia.Instance;
                 if (bo == null || bo.config == null) { Debug.LogWarning("[cmd] GlobalConfig indisponible."); return; }
-                Debug.Log("# GlobalConfig :\n" + bo.config.ToJson());
+                VaroniaLog.Log("# GlobalConfig :\n" + bo.config.ToJson());
             });
 
 #if GAME_CONFIG
@@ -405,7 +406,7 @@ namespace VaroniaBackOffice
             {
                 var bo = BackOfficeVaronia.Instance;
                 if (bo == null || bo.gameConfig == null) { Debug.LogWarning("[cmd] GameConfig indisponible."); return; }
-                Debug.Log("# GameConfig :\n" +
+                VaroniaLog.Log("# GameConfig :\n" +
                     Newtonsoft.Json.JsonConvert.SerializeObject(bo.gameConfig, Newtonsoft.Json.Formatting.Indented));
             });
 #endif
@@ -414,7 +415,7 @@ namespace VaroniaBackOffice
             {
                 var sb = new StringBuilder("# Commandes :\n");
                 foreach (var kv in _cmdHelp) sb.AppendLine($"  • {kv.Key} — {kv.Value}");
-                Debug.Log(sb.ToString());
+                VaroniaLog.Log(sb.ToString());
             });
 
             Register("--clear", "Vide la console", _ =>

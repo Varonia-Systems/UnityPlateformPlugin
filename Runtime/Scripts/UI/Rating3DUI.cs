@@ -528,7 +528,7 @@ namespace VBO_Ultimate.Runtime.Scripts.UI
             {
                 if (_lineRenderer != null) _lineRenderer.enabled = false;
                 if (!_gazeMode)
-                    Debug.Log("[Rating3DUI] Aucune arme trackée exploitable → mode regard (pas de laser).");
+                    VaroniaLog.Log("[Rating3DUI] Aucune arme trackée exploitable → mode regard (pas de laser).");
                 _gazeMode = true;
                 _laserNeedsSnap = true;
                 _currentLaserAlpha = 0f;
@@ -917,7 +917,7 @@ namespace VBO_Ultimate.Runtime.Scripts.UI
             _isProcessingSelection = true;
 
             currentRating = rating;
-            Debug.Log($"[Rating3DUI] Utilisateur a noté : {rating} étoiles");
+            VaroniaLog.Log($"[Rating3DUI] Utilisateur a noté : {rating} étoiles");
 
             // Persistance + envoi back-office (une seule fois par notation, protégé par _isProcessingSelection).
             if (BackOfficeVaronia.Instance != null)

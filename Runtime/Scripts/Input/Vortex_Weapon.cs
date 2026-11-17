@@ -100,7 +100,7 @@ public class Vortex_Weapon : _Weapon
         if (_useSteamVR)
         {
             
-            Debug.Log("#<color=orange>[Vortex]</color> Mode SteamVR détecté.");
+            VaroniaLog.Log("#<color=orange>[Vortex]</color> Mode SteamVR détecté.");
 #if STEAMVR_ENABLED
             StartCoroutine(SetupSteamVRController());
             
@@ -116,7 +116,7 @@ public class Vortex_Weapon : _Weapon
         }
         else
         {
-            Debug.Log("#<color=orange>[Vortex]</color> Mode OpenXR détecté.");
+            VaroniaLog.Log("#<color=orange>[Vortex]</color> Mode OpenXR détecté.");
             StartCoroutine(SetupOpenXRController());
         }
     }
@@ -134,7 +134,7 @@ public class Vortex_Weapon : _Weapon
             yield return new WaitForSeconds(0.5f);
         }
 
-        Debug.Log("<color=orange>[Vortex]</color> Contrôleur SteamVR détecté ! Index : " + _deviceIndex);
+        VaroniaLog.Log("<color=orange>[Vortex]</color> Contrôleur SteamVR détecté ! Index : " + _deviceIndex);
     }
 #endif
 
@@ -152,7 +152,7 @@ public class Vortex_Weapon : _Weapon
             yield return new WaitForSeconds(0.5f);
         }
 
-        Debug.Log("<color=orange>[Vortex]</color> Contrôleur OpenXR détecté ! (" + _controller.name + ")");
+        VaroniaLog.Log("<color=orange>[Vortex]</color> Contrôleur OpenXR détecté ! (" + _controller.name + ")");
     }
 
     private void Update()

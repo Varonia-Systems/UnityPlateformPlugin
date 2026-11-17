@@ -112,7 +112,7 @@ namespace VBO_Ultimate.Runtime.Scripts.Input
                 // proprement son force-lost.
                 if (!PassesFilters(w))
                 {
-                    if (logThisFrame) Debug.Log(BuildDebugLine(w, "SKIP filtre"), this);
+                    if (logThisFrame) VaroniaLog.Log(BuildDebugLine(w, "SKIP filtre"), this);
                     continue;
                 }
 
@@ -124,7 +124,7 @@ namespace VBO_Ultimate.Runtime.Scripts.Input
                 Transform tw = (w.weap != null) ? w.weap.transform : w.transform;
                 float dist = Vector3.Distance(center, tw.position);
 
-                if (logThisFrame) Debug.Log(BuildDebugLine(w, $"dist={dist:F3} m"), this);
+                if (logThisFrame) VaroniaLog.Log(BuildDebugLine(w, $"dist={dist:F3} m"), this);
 
                 if (!_states.TryGetValue(w, out var state))
                 {

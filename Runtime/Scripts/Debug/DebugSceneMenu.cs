@@ -134,6 +134,7 @@ public class DebugSceneMenu : MonoBehaviour
 
     private void Awake()
     {
+        if (GlobalConfig.IsPulsarStreamer()) { enabled = false; return; } // Pulsar : pas d'UI de debug
         _settings = VaroniaRuntimeSettings.Load();
 
         int count = SceneManager.sceneCountInBuildSettings;
@@ -368,11 +369,11 @@ public class DebugSceneMenu : MonoBehaviour
             if (enabled) mgr.StartSubsystems();
             else         mgr.StopSubsystems();
 
-            Debug.Log($"[VBO][VRToggle] VR {(enabled ? "activée" : "désactivée")} (XR Management).");
+            VaroniaLog.Log($"[VBO][VRToggle] VR {(enabled ? "activée" : "désactivée")} (XR Management).");
 #elif OFFICIELOPENVR
             // OpenVR built-in (legacy VR) : on coupe/réactive le rendu stéréo.
             UnityEngine.XR.XRSettings.enabled = enabled;
-            Debug.Log($"[VBO][VRToggle] VR {(enabled ? "activée" : "désactivée")} (OpenVR legacy).");
+            VaroniaLog.Log($"[VBO][VRToggle] VR {(enabled ? "activée" : "désactivée")} (OpenVR legacy).");
 #else
             Debug.LogWarning("[VBO][VRToggle] Aucun backend VR géré (ni XR Management, ni OpenVR) — bascule indisponible.");
 #endif

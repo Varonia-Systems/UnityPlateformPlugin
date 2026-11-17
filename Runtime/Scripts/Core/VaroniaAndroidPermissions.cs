@@ -55,7 +55,7 @@ namespace VaroniaBackOffice
                         activity.Call("startActivity", intent);
                     }
                 }
-                Debug.Log("[VaroniaAndroidPermissions] Settings 'All files access' ouvert pour l'utilisateur.");
+                VaroniaLog.Log("[VaroniaAndroidPermissions] Settings 'All files access' ouvert pour l'utilisateur.");
             }
             catch (System.Exception e)
             {

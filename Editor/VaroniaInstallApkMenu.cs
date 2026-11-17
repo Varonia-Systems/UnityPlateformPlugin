@@ -12,6 +12,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Threading.Tasks;
 using UnityEditor;
 using UnityEngine;
 using Debug = UnityEngine.Debug;
@@ -62,6 +63,13 @@ namespace VaroniaBackOffice.EditorTools
                 };
                 using (var p = Process.Start(psi))
                 {
+                    // Draine stdout/stderr EN PARALLÈLE pendant l'attente : sinon un gros volume de
+                    // sortie adb remplit le tampon de pipe, bloque le process (HasExited jamais vrai)
+                    // et la boucle tourne jusqu'à 300 s. Les ReadToEnd d'origine étaient aussi après
+                    // la boucle, donc inutiles contre ce blocage.
+                    Task<string> outTask = p.StandardOutput.ReadToEndAsync();
+                    Task<string> errTask = p.StandardError.ReadToEndAsync();
+
                     float t = 0f;
                     while (!p.HasExited && t < 300f)
                     {
@@ -72,10 +80,10 @@ namespace VaroniaBackOffice.EditorTools
                     }
                     EditorUtility.ClearProgressBar();
 
-                    string stdout = p.StandardOutput.ReadToEnd();
-                    string stderr = p.StandardError.ReadToEnd();
-
                     if (!p.HasExited) { p.Kill(); throw new TimeoutException("adb install > 300s"); }
+
+                    string stdout = outTask.IsCompleted && !outTask.IsFaulted ? outTask.Result : "";
+                    string stderr = errTask.IsCompleted && !errTask.IsFaulted ? errTask.Result : "";
 
                     bool success = p.ExitCode == 0 && stdout.Contains("Success");
                     if (success)

@@ -68,7 +68,7 @@ namespace VaroniaBackOffice
             for (int i = 0; i < spatial.Boundaries.Count; i++)
                 BuildBoundaryLine(spatial.Boundaries[i], i);
 
-            Debug.Log($"[BasicBoundary] {_boundaryObjects.Count} boundary(ies) dessinée(s).");
+            VaroniaLog.Log($"[BasicBoundary] {_boundaryObjects.Count} boundary(ies) dessinée(s).");
         }
 
         private void BuildBoundaryLine(Boundary_ boundary, int index)

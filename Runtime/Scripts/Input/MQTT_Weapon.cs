@@ -45,7 +45,7 @@ namespace VBO_Ultimate.Runtime.Scripts.Input
             }
             MacAdress = binding.Identifier;
 
-            Debug.Log($"[MQTT_Weapon] Subscribe to: {MacAdress} (weaponIndex={_weaponIndex})");
+            VaroniaLog.Log($"[MQTT_Weapon] Subscribe to: {MacAdress} (weaponIndex={_weaponIndex})");
 
             SubscribeDeviceTopic();
             BackOfficeVaronia.Instance.mqttClient.ReceiveMsg += event_;

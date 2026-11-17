@@ -56,6 +56,7 @@ namespace VaroniaBackOffice
 
         private void Awake()
         {
+            if (GlobalConfig.IsPulsarStreamer()) { enabled = false; return; } // Pulsar : pas d'UI de debug
             _gameVersion = Application.version;
             var settings = VaroniaRuntimeSettings.Load();
             _packageVersion = settings != null ? settings.packageVersion : "—";
@@ -135,7 +136,7 @@ namespace VaroniaBackOffice
                 if (BackOfficeVaronia.Instance.config.HideMode > 2)
                     BackOfficeVaronia.Instance.config.HideMode = 0;
                 BackOfficeVaronia.RaiseMovieChanged();
-                Debug.Log($"[VaroniaInfoDisplay] Hide mode: {BackOfficeVaronia.Instance.config.HideMode}");
+                VaroniaLog.Log($"[VaroniaInfoDisplay] Hide mode: {BackOfficeVaronia.Instance.config.HideMode}");
             }
 
 #if VBO_UITOOLKIT_OVERLAYS

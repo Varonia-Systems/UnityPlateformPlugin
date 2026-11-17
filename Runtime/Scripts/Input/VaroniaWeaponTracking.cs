@@ -119,7 +119,7 @@ namespace VBO_Ultimate.Runtime.Scripts.Input
             if (entry != null && entry.prefabWeapon != null)
             {
                 GameObject spawned = Instantiate(entry.prefabWeapon, transform.position, transform.rotation, transform);
-                Debug.Log($"#[VaroniaWeaponTracking] Weapon spawned for Controller ID: {controllerId}");
+                VaroniaLog.Log($"#[VaroniaWeaponTracking] Weapon spawned for Controller ID: {controllerId}");
 
                 weap = spawned.GetComponent<_Weapon>();
 
@@ -154,7 +154,7 @@ namespace VBO_Ultimate.Runtime.Scripts.Input
                 overriddenBackend = ItemTracking.TrackingBackend.OpenXR;
                 overriddenOpenXRDeviceType = ItemTracking.OpenXRDeviceType.ViveTracker;
                 overriddenViveTrackerRole = tracker.Role;
-                Debug.Log($"[VaroniaWeaponTracking] slot={weaponIndex} : tracker OpenXR, rôle {tracker.Role}.");
+                VaroniaLog.Log($"[VaroniaWeaponTracking] slot={weaponIndex} : tracker OpenXR, rôle {tracker.Role}.");
                 return;
             }
 

@@ -52,7 +52,7 @@ namespace VaroniaBackOffice
         {
             if (_isCalibrating ||  BackOfficeVaronia.Instance == null || BackOfficeVaronia.Instance.Rig == null || BackOfficeVaronia.Instance.MainCamera == null) return;
             
-            Debug.Log("<color=green>Calibration en cours...</color>");
+            VaroniaLog.Log("<color=green>Calibration en cours...</color>");
             StartCoroutine(CalibrationRoutine());
         }
 
@@ -100,7 +100,7 @@ namespace VaroniaBackOffice
             // On fait la moyenne du sommet de la pyramide
             Player_Size = topSamples.Average();
 
-            Debug.Log($"<color=green>Calibration Finie.</color> Taille retenue (moyenne du top 30%): {Player_Size:F2}m");
+            VaroniaLog.Log($"<color=green>Calibration Finie.</color> Taille retenue (moyenne du top 30%): {Player_Size:F2}m");
             _isCalibrating = false;
         }
     }

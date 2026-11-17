@@ -84,6 +84,14 @@ namespace VaroniaBackOffice
 
         // ─────────────────────────────────────────────────────────────────────────
 
+        private void Awake()
+        {
+            // Pulsar : aucune UI de debug. On désactive l'overlay, ce qui bloque aussi le
+            // toggle F10 → IsDebugMode/IsSuperDebugMode restent false et tout ce qui en
+            // dépend (DebugCameraRig, parties super-debug des overlays) reste inactif.
+            if (GlobalConfig.IsPulsarStreamer()) { enabled = false; return; }
+        }
+
         private void OnDestroy()
         {
             if (_bgTex)     Destroy(_bgTex);
@@ -140,7 +148,7 @@ namespace VaroniaBackOffice
                 IsDebugMode      = true;
                 IsSuperDebugMode = false;
                 OnDebugChanged?.Invoke(true);
-                Debug.Log("[DebugModeOverlay] Mode : DEBUG");
+                VaroniaLog.Log("[DebugModeOverlay] Mode : DEBUG");
             }
             else if (!IsSuperDebugMode)
             {
@@ -148,7 +156,7 @@ namespace VaroniaBackOffice
                 IsSuperDebugMode = true;
              
                 OnSuperDebugChanged?.Invoke(true);
-                Debug.Log("[DebugModeOverlay] Mode : SUPER DEBUG");
+                VaroniaLog.Log("[DebugModeOverlay] Mode : SUPER DEBUG");
             }
             else
             {
@@ -157,7 +165,7 @@ namespace VaroniaBackOffice
                 IsDebugMode      = false;
                 OnSuperDebugChanged?.Invoke(false);
                 OnDebugChanged?.Invoke(false);
-                Debug.Log("[DebugModeOverlay] Mode : OFF");
+                VaroniaLog.Log("[DebugModeOverlay] Mode : OFF");
             }
         }
 

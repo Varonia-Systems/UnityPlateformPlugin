@@ -60,7 +60,7 @@ namespace VBO_Ultimate.Runtime.Scripts.Input
             _weaponIndex = foundIndex;
             VaroniaInput.EnsureWeapon(_weaponIndex);
 
-            Debug.Log($"[MQTTInput] Subscribe to {_mac} (Controller={controller}, weaponIndex={_weaponIndex})");
+            VaroniaLog.Log($"[MQTTInput] Subscribe to {_mac} (Controller={controller}, weaponIndex={_weaponIndex})");
             SubscribeDeviceTopic();
             BackOfficeVaronia.Instance.mqttClient.ReceiveMsg += OnMqtt;
             // Une reconnexion recrée le client MQTT (nouvelle session) : l'abonnement côté broker

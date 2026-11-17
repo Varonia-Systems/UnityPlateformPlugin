@@ -49,7 +49,7 @@ namespace VaroniaBackOffice
             {
                 string json = File.ReadAllText(path);
                  Data = JsonConvert.DeserializeObject<Spatial>(json);
-                Debug.Log($"[VBO Spatial] Chargé → {path}");
+                VaroniaLog.Log($"[VBO Spatial] Chargé → {path}");
                 OnLoaded?.Invoke();
             }
             catch (Exception e)

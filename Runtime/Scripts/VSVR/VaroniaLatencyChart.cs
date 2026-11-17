@@ -114,6 +114,8 @@ namespace VaroniaBackOffice
         private StatisticsSummaryItem _live;
         private volatile bool         _hasNewData;
         private DateTime              _lastMessageTime = DateTime.UtcNow;
+        private Task                      _wsTask;   // référence au lecteur WS pour l'arrêter au teardown
+        private CancellationTokenSource   _wsCts;    // annule ReceiveAsync bloquant sur OnDestroy
 
         // ─── Avg ring buffer ──────────────────────────────────────────────────────
         private const int AvgCapacity = 600;
@@ -248,6 +250,7 @@ namespace VaroniaBackOffice
 
         private void Awake()
         {
+            if (GlobalConfig.IsPulsarStreamer()) { enabled = false; return; } // Pulsar : pas d'UI de debug
             _buffer      = new float[maxBars];
             _totalBuffer = new float[maxBars];
             for (int i = 0; i < maxBars; i++)
@@ -278,6 +281,10 @@ namespace VaroniaBackOffice
         private void OnDestroy()
         {
             _needStop = true;
+            // Annule le ReceiveAsync bloquant pour que le lecteur ne survive pas au composant.
+            try { _wsCts?.Cancel(); } catch { }
+            _wsCts?.Dispose();
+            _wsCts = null;
 
             if (_chartRT)    { _chartRT.Release(); Destroy(_chartRT); }
             if (_glMat)      Destroy(_glMat);
@@ -456,7 +463,7 @@ namespace VaroniaBackOffice
 
         private void OnWebsocketTimeout()
         {
-            Debug.Log("[VSVR] /!\\ Lost Streaming connection /!\\");
+            VaroniaLog.Log("[VSVR] /!\\ Lost Streaming connection /!\\");
 
             var lostStats = new StatisticsSummaryItem
             {
@@ -500,16 +507,23 @@ namespace VaroniaBackOffice
 
         private void StartWebSocket()
         {
-            _needStop = false;
+            // Évite qu'un second lecteur démarre en parallèle si le composant est ré-activé
+            // alors que la tâche précédente n'est pas encore terminée.
+            if (_wsTask != null && !_wsTask.IsCompleted) return;
 
-            Task.Run(async () =>
+            _needStop = false;
+            _wsCts?.Dispose();
+            _wsCts = new CancellationTokenSource();
+            var token = _wsCts.Token;
+
+            _wsTask = Task.Run(async () =>
             {
                 using (var ws = new ClientWebSocket())
                 {
                     try
                     {
                         ws.Options.SetRequestHeader("X-ALVR", "true");
-                        await ws.ConnectAsync(new Uri(wsUrl), CancellationToken.None);
+                        await ws.ConnectAsync(new Uri(wsUrl), token);
                         _wsConnected = true;
                         _lastMessageTime = DateTime.UtcNow;
                     }
@@ -522,7 +536,7 @@ namespace VaroniaBackOffice
                     var receiveBuffer = new byte[4096];
                     var bufferString  = "";
 
-                    while (ws.State == WebSocketState.Open && !_needStop)
+                    while (ws.State == WebSocketState.Open && !_needStop && !token.IsCancellationRequested)
                     {
                         if ((DateTime.UtcNow - _lastMessageTime).TotalSeconds > timeoutSeconds)
                             _wsConnected = false;
@@ -530,7 +544,7 @@ namespace VaroniaBackOffice
                         try
                         {
                             var result = await ws.ReceiveAsync(
-                                new ArraySegment<byte>(receiveBuffer), CancellationToken.None);
+                                new ArraySegment<byte>(receiveBuffer), token);
 
                             if (result.MessageType == WebSocketMessageType.Text)
                             {
@@ -556,7 +570,7 @@ namespace VaroniaBackOffice
                                             _hasNewData = true;
 
                                             if (stats.network_latency_ms > 13)
-                                                Debug.Log($"[VSVR] /!\\ Network Latency Alert '{stats.network_latency_ms}' /!\\");
+                                                VaroniaLog.Log($"[VSVR] /!\\ Network Latency Alert '{stats.network_latency_ms}' /!\\");
                                         }
                                     }
                                     catch { /* ignore parse errors */ }

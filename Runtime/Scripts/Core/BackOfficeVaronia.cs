@@ -155,7 +155,7 @@ namespace VaroniaBackOffice
             if (hasFocus && _waitingForAndroidPermission && VaroniaAndroidPermissions.HasAllFilesAccess())
             {
                 _waitingForAndroidPermission = false;
-                Debug.Log("[BackOfficeVaronia] Permission MANAGE_EXTERNAL_STORAGE accordee. Restart de l'app.");
+                VaroniaLog.Log("[BackOfficeVaronia] Permission MANAGE_EXTERNAL_STORAGE accordee. Restart de l'app.");
                 VaroniaAndroidPermissions.RestartApp();
             }
 #endif
@@ -171,14 +171,14 @@ namespace VaroniaBackOffice
         private void OnSceneUnloaded(Scene scene)
         {
             _sceneLoadStartTime = Time.realtimeSinceStartup;
-            Debug.Log($"#[BackOfficeVaronia] Scene transition started (unloading: {scene.name})...");
+            VaroniaLog.Log($"#[BackOfficeVaronia] Scene transition started (unloading: {scene.name})...");
             _lastUpdateTime = Time.realtimeSinceStartup;
         }
 
         private void OnActiveSceneChanged(Scene oldScene, Scene newScene)
         {
             _targetSceneName = newScene.name;
-            Debug.Log($"#[BackOfficeVaronia] Active scene change detected: {oldScene.name} -> {newScene.name}");
+            VaroniaLog.Log($"#[BackOfficeVaronia] Active scene change detected: {oldScene.name} -> {newScene.name}");
             _lastUpdateTime = Time.realtimeSinceStartup;
         }
 
@@ -188,7 +188,7 @@ namespace VaroniaBackOffice
             _lastLoadDuration = currentTime - _sceneLoadStartTime;
             _targetSceneName = scene.name;
 
-        //    Debug.Log($"#[BackOfficeVaronia] Scene Loaded: {scene.name} (Load took {_lastLoadDuration:F2}s)");
+        //    VaroniaLog.Log($"#[BackOfficeVaronia] Scene Loaded: {scene.name} (Load took {_lastLoadDuration:F2}s)");
 
             _lastUpdateTime = currentTime;
         }
@@ -218,7 +218,7 @@ namespace VaroniaBackOffice
             
             if (deltaTime > 0.5f) // Threshold for freeze
             {
-                Debug.Log($"#[BackOfficeVaronia] Main thread freeze detected: {deltaTime:F2}s");
+                VaroniaLog.Log($"#[BackOfficeVaronia] Main thread freeze detected: {deltaTime:F2}s");
             }
             _lastUpdateTime = currentTime;
 
@@ -259,7 +259,7 @@ namespace VaroniaBackOffice
 
         private void MinimizeWindow()
         {
-            Debug.Log("[BackOfficeVaronia] Minimizing window...");
+            VaroniaLog.Log("[BackOfficeVaronia] Minimizing window...");
 #if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
             IntPtr hWnd = GetActiveWindow();
             if (hWnd != IntPtr.Zero)
@@ -313,7 +313,7 @@ namespace VaroniaBackOffice
                 Application.targetFrameRate = spectatorFrameRateCap;
                 _frameRateCapped = true;
 
-                Debug.Log($"[BackOfficeVaronia] Mode spectateur → framerate cappé à {spectatorFrameRateCap} fps.");
+                VaroniaLog.Log($"[BackOfficeVaronia] Mode spectateur → framerate cappé à {spectatorFrameRateCap} fps.");
             }
             else if (!spectator && _frameRateCapped)
             {
@@ -321,7 +321,7 @@ namespace VaroniaBackOffice
                 Application.targetFrameRate = _savedTargetFrameRate;
                 _frameRateCapped = false;
 
-                Debug.Log("[BackOfficeVaronia] Sortie du mode spectateur → framerate restauré.");
+                VaroniaLog.Log("[BackOfficeVaronia] Sortie du mode spectateur → framerate restauré.");
             }
         }
 
@@ -521,7 +521,18 @@ namespace VaroniaBackOffice
                 {
                     string jsonContent = File.ReadAllText(configPath);
                     config = GlobalConfig.CreateFromJson(jsonContent);
-                    Debug.Log($"#[BackOfficeVaronia] Config loaded from {configPath}");
+                    // CreateFromJson avale ses exceptions et renvoie null sur un JSON invalide
+                    // ou vide : le catch ci-dessous ne se déclenche donc jamais dans ce cas.
+                    // Sans ce garde-fou, config reste null et provoque des NRE en aval (config.MQTT_*).
+                    if (config == null)
+                    {
+                        Debug.LogError($"#[BackOfficeVaronia] Config invalide/illisible ({configPath}). Config par défaut utilisée.");
+                        config = new GlobalConfig();
+                    }
+                    else
+                    {
+                        VaroniaLog.Log($"#[BackOfficeVaronia] Config loaded from {configPath}");
+                    }
                 }
                 catch (Exception e)
                 {
@@ -552,7 +563,7 @@ namespace VaroniaBackOffice
                     gameConfigExtraFields = JsonConvert.DeserializeObject<Dictionary<string, object>>(jsonContent)
                                              ?? new Dictionary<string, object>();
                     
-                    Debug.Log($"#[BackOfficeVaronia] GameConfig loaded from {gameConfigPath}");
+                    VaroniaLog.Log($"#[BackOfficeVaronia] GameConfig loaded from {gameConfigPath}");
                 }
                 catch (Exception e)
                 {
@@ -775,7 +786,7 @@ namespace VaroniaBackOffice
                 string json = config.ToJson(); // Using the Newtonsoft method we discussed
                 File.WriteAllText(filePath, json);
                 
-                Debug.Log($"[BackOfficeVaronia] Config saved successfully to {filePath}");
+                VaroniaLog.Log($"[BackOfficeVaronia] Config saved successfully to {filePath}");
             }
             catch (Exception e)
             {
@@ -815,7 +826,7 @@ namespace VaroniaBackOffice
                 list.Add(new RatingEntry { Date = DateTime.Now.ToString("o"), Rating = rating });
                 File.WriteAllText(path, JsonConvert.SerializeObject(list, Formatting.Indented));
 
-                Debug.Log($"[Rating] Note {rating} ajoutée à {path} ({list.Count} entrée(s)).");
+                VaroniaLog.Log($"[Rating] Note {rating} ajoutée à {path} ({list.Count} entrée(s)).");
             }
             catch (Exception e)
             {

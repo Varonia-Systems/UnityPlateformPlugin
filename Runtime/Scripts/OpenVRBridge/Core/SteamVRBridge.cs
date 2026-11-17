@@ -61,7 +61,7 @@ namespace VaroniaBackOffice
             {
                 _initializedByUs = true;
                 _initFailLogged  = false;
-                Debug.Log("#<color=cyan>[VRBridge] Initialisé en mode BACKGROUND.</color>");
+                VaroniaLog.Log("#<color=cyan>[VRBridge] Initialisé en mode BACKGROUND.</color>");
             }
             else
             {
@@ -117,7 +117,7 @@ namespace VaroniaBackOffice
 
             IsShuttingDown = true;
             _system = null;
-            Debug.Log("#<color=yellow>[VRBridge] Soft shutdown : références managées libérées (pas de OpenVR.Shutdown).</color>");
+            VaroniaLog.Log("#<color=yellow>[VRBridge] Soft shutdown : références managées libérées (pas de OpenVR.Shutdown).</color>");
         }
         
         

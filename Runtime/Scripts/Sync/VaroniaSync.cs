@@ -57,7 +57,7 @@ namespace VaroniaBackOffice
             // L'objet reste exactement tel qu'il est placé dans la scène.
             if (GlobalConfig.SpatialSyncDisabled)
             {
-                Debug.Log("[VaroniaSync] DontUseSpatialSync = true → synchronisation et boundary ignorées.");
+                VaroniaLog.Log("[VaroniaSync] DontUseSpatialSync = true → synchronisation et boundary ignorées.");
                 return;
             }
 

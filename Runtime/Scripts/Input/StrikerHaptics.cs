@@ -107,7 +107,7 @@ namespace VBO_Ultimate.Runtime.Scripts.Input
             {
                 yield return new WaitUntil(() => striker!=null);
                 yield return new WaitUntil(() => striker.isConnected);
-                Debug.Log("<color=yellow>[Striker] UpdateHapticLibrary</color>");
+                VaroniaLog.Log("<color=yellow>[Striker] UpdateHapticLibrary</color>");
                 
                 if (controller == null)
                     controller = GetComponent<StrikerController>();

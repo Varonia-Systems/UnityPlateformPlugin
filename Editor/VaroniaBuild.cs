@@ -1931,10 +1931,20 @@ namespace VaroniaBackOffice
                 using (var p = Process.Start(psi))
                 {
                     if (p == null) return (-1, "", "Process.Start a renvoyé null");
-                    string o = p.StandardOutput.ReadToEnd();
-                    string e = p.StandardError.ReadToEnd();
-                    p.WaitForExit(180000);
-                    return (p.ExitCode, o, e);
+                    // DEADLOCK DE TAMPON DE PIPE ÉVITÉ : lire ReadToEnd stdout puis stderr
+                    // séquentiellement bloque si adb remplit le tampon stderr (~4 Ko) avant de
+                    // fermer stdout — chacun attend l'autre et le WaitForExit ne se déclenche jamais.
+                    // On lit donc les deux flux en parallèle, puis on borne réellement l'attente.
+                    var outTask = p.StandardOutput.ReadToEndAsync();
+                    var errTask = p.StandardError.ReadToEndAsync();
+                    if (!p.WaitForExit(180000))
+                    {
+                        try { p.Kill(); } catch { }
+                        return (-1, SafeRead(outTask), "timeout adb (180 s) : " + SafeRead(errTask));
+                    }
+                    // WaitForExit(int) ne garantit pas la fin des lectures asynchrones : on les attend.
+                    Task.WaitAll(new Task[] { outTask, errTask }, 5000);
+                    return (p.ExitCode, SafeRead(outTask), SafeRead(errTask));
                 }
             }
             catch (Exception ex)
@@ -1942,6 +1952,9 @@ namespace VaroniaBackOffice
                 return (-1, "", "adb introuvable ou erreur : " + ex.Message);
             }
         }
+
+        static string SafeRead(Task<string> t)
+            => t.IsCompleted && !t.IsFaulted ? t.Result : "";
     }
 
     // ═════════════════════════════════════════════════════════════════════════
