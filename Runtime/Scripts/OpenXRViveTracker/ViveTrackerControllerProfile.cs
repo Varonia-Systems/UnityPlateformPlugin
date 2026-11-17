@@ -7,6 +7,16 @@ using UnityEngine.InputSystem;
 using UnityEngine.InputSystem.Controls;
 using UnityEngine.InputSystem.Layouts;
 using UnityEngine.InputSystem.XR;
+// Le layout « Pose » est enregistre par OpenXRInput.RegisterLayouts() : c'est celui du plugin
+// OpenXR, sauf si USE_INPUT_SYSTEM_POSE_CONTROL est defini. Il faut le meme type ici, sinon
+// GetChildControl<PoseControl>("devicePose") leve « Expected control 'devicePose' to be of type
+// 'PoseControl' but is of type 'PoseControl' » et aucun Vive Tracker n'est cree (arme non trackee).
+// Meme alias que les profils officiels (HTCViveControllerProfile...).
+#if USE_INPUT_SYSTEM_POSE_CONTROL
+using PoseControl = UnityEngine.InputSystem.XR.PoseControl;
+#else
+using PoseControl = UnityEngine.XR.OpenXR.Input.PoseControl;
+#endif
 #endif
 using UnityEngine.Scripting;
 
