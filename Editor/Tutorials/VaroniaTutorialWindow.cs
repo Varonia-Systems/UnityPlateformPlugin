@@ -43,7 +43,6 @@ namespace VaroniaBackOffice.Tutorials
 
         const float SidebarWidth = 190f;
 
-        [MenuItem("Varonia/Tuto", priority = 0)]
         public static void ShowWindow()
         {
             var w = GetWindow<VaroniaTutorialWindow>();

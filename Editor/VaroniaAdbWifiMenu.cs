@@ -19,7 +19,9 @@ namespace VaroniaBackOffice.EditorTools
     {
         private const int Port = 5555;
 
+#if VBO_PICO_DEVICE_MENU
         [MenuItem("Varonia/PICO Device/Enable ADB WiFi", priority = 212)]
+#endif
         private static void EnableAdbWifi()
         {
             // 1) Premier device USB (serial sans ":" — un serial ip:port = deja en WiFi)

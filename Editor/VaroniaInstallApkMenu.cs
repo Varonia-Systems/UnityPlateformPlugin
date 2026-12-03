@@ -2,7 +2,7 @@
 //
 // Resolution du "dernier APK" : on regarde les 2 emplacements possibles et on prend
 // le plus recent :
-//   1. Le path du pipeline VBO   : <VBO_BuildPath>/<ProductName>/<ProductName>.apk
+//   1. Le dernier APK du dossier choisi dans Varonia Build.
 //   2. Le dernier path du menu Unity standard (Build Settings)
 //
 // "Premier device" = premier device au statut "device" dans `adb devices`
@@ -21,7 +21,9 @@ namespace VaroniaBackOffice.EditorTools
 {
     internal static class VaroniaInstallApkMenu
     {
+#if VBO_PICO_DEVICE_MENU
         [MenuItem("Varonia/PICO Device/Install Last APK", priority = 210)]
+#endif
         private static void InstallLastApk()
         {
             // 1) Trouver le dernier APK builde
@@ -116,9 +118,9 @@ namespace VaroniaBackOffice.EditorTools
             var candidates = new List<(string path, string label)>();
 
             // Pipeline VBO
-            string vboPath = EditorPrefs.GetString("VBO_BuildPath");
-            if (!string.IsNullOrEmpty(vboPath))
-                candidates.Add((Path.Combine(vboPath, Application.productName, Application.productName + ".apk"), "VBO Build Menu"));
+            string vboApk = VaroniaBuild.ApkPath();
+            if (!string.IsNullOrEmpty(vboApk))
+                candidates.Add((vboApk, "VBO Build Menu"));
 
             // Dernier build du menu Unity standard
             string unityPath = EditorUserBuildSettings.GetBuildLocation(BuildTarget.Android);

@@ -1,28 +1,47 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEditor.Build;
 using UnityEditor.Build.Reporting;
-using UnityEditor.Callbacks;
+using UnityEditor.Rendering;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 
 // ─── Build hooks ─────────────────────────────────────────────────────────────
 
-class BuildProcessor : IPreprocessBuildWithReport
+class BuildProcessor : IPreprocessBuildWithReport, IPostBuildPlayerScriptDLLs, IProcessSceneWithReport, IPreprocessShaders
 {
     public int callbackOrder => 0;
+
     public void OnPreprocessBuild(BuildReport report)
     {
+        VaroniaBackOffice.Buildwindows.ReportUnityMilestone("PREPARATION", "Preparing the Unity player…");
         IncrementVersion.Increment();
-        VaroniaBackOffice.Buildwindows.SetState("BUILD", "Compilation du projet en cours...", 0.04f);
-        EditorUtility.ClearProgressBar();
+    }
+
+    public void OnPostBuildPlayerScriptDLLs(BuildReport report)
+    {
+        VaroniaBackOffice.Buildwindows.ReportUnityMilestone("SCRIPTS", "Player scripts compiled.");
+    }
+
+    public void OnProcessScene(Scene scene, BuildReport report)
+    {
+        if (report != null)
+            VaroniaBackOffice.Buildwindows.ReportUnityMilestone("SCENES", "Processing " + scene.name);
+    }
+
+    public void OnProcessShader(Shader shader, ShaderSnippetData snippet, IList<ShaderCompilerData> variants)
+    {
+        VaroniaBackOffice.Buildwindows.ReportUnityShaderMilestone();
     }
 }
 
@@ -31,22 +50,8 @@ class BuildProcessor_2 : IPostprocessBuildWithReport
     public int callbackOrder => 0;
     public void OnPostprocessBuild(BuildReport report)
     {
-        EditorUtility.ClearProgressBar();
-        bool success = report.summary.result != BuildResult.Failed;
-
-        try
-        {
-            var messages = VaroniaBackOffice.BuildReportExtractor.Extract(report);
-            VaroniaBackOffice.BuildReportExtractor.LogToConsole(report, messages);
-            VaroniaBackOffice.VaroniaBuild.LastBuildMessages = messages;
-            VaroniaBackOffice.VaroniaBuild.LastBuildReport   = report;
-        }
-        catch (Exception e)
-        {
-            UnityEngine.Debug.LogError($"[VaroniaBuild] Erreur extraction rapport : {e.Message}");
-        }
-
-        VaroniaBackOffice.VaroniaBuild.EndBuild(success);
+        VaroniaBackOffice.Buildwindows.ReportUnityMilestone("FINALISATION", "Post-processing the Unity player…");
+        VaroniaBackOffice.VaroniaBuild.RecordBuildReport(report);
     }
 }
 
@@ -170,8 +175,8 @@ namespace VaroniaBackOffice
             int warnings = messages.Count(m => m.IsWarning);
 
             string summary = report.summary.result == BuildResult.Failed
-                ? $"[VaroniaBuild] ❌ Build ÉCHOUÉ — {errors} erreur(s), {warnings} warning(s)"
-                : $"[VaroniaBuild] ✅ Build réussi — {warnings} warning(s)";
+                ? $"[VaroniaBuild] ❌ Build failed — {errors} error(s), {warnings} warning(s)"
+                : $"[VaroniaBuild] ✅ Build succeeded — {warnings} warning(s)";
 
             if (report.summary.result == BuildResult.Failed)
                 UnityEngine.Debug.LogError(summary);
@@ -191,7 +196,7 @@ namespace VaroniaBackOffice
             {
                 if (warnCount++ >= 20)
                 {
-                    UnityEngine.Debug.LogWarning($"  … et {warnings - 20} autres warnings.");
+                    UnityEngine.Debug.LogWarning($"  … and {warnings - 20} more warning(s).");
                     break;
                 }
                 UnityEngine.Debug.LogWarning($"  ▲ {msg.Content}");
@@ -201,7 +206,7 @@ namespace VaroniaBackOffice
             {
                 double sizeMB = report.summary.totalSize / (1024.0 * 1024.0);
                 var    dur    = report.summary.totalTime;
-                UnityEngine.Debug.Log($"[VaroniaBuild] 📦 Taille: {sizeMB:F1} MB — Durée: {dur.Minutes}m {dur.Seconds}s");
+                UnityEngine.Debug.Log($"[VaroniaBuild] 📦 Size: {sizeMB:F1} MB — Duration: {dur.Minutes}m {dur.Seconds}s");
             }
         }
     }
@@ -241,6 +246,34 @@ namespace VaroniaBackOffice
         [SerializeField] public bool   SkipBuild     = false;
         [SerializeField] public bool   ZipBuild      = true;
         [SerializeField] public bool   DontOverwriteSameDay = false;
+        [SerializeField] bool createWindowsShortcut;
+        [SerializeField] List<WindowsBuildShortcut> windowsShortcuts = new List<WindowsBuildShortcut>();
+        bool BuildEnabled
+        {
+            get => !SkipBuild;
+            set => SkipBuild = !value;
+        }
+
+        [SerializeField] string windowSession;
+        const string EditorSessionKey = "VaroniaBuild.EditorSession";
+        bool showAdvancedOptions;
+        Vector2 settingsScroll;
+        const float TwoColumnWidth = 840f;
+        const float BuildLogoSize = 56f;
+        static readonly Vector2 DefaultWindowSize = new Vector2(1000f, 620f);
+
+        // Chemin final propre au projet et à cette machine. Les projets existants héritent de la racine VBO.
+        const string BuildDirectoryKey = "VaroniaBuild.OutputDirectory";
+        internal static string DefaultBuildDirectory
+        {
+            get
+            {
+                string selected = EditorUserSettings.GetConfigValue(BuildDirectoryKey);
+                if (!string.IsNullOrEmpty(selected)) return selected;
+                string root = EditorPrefs.GetString("VBO_BuildPath");
+                return string.IsNullOrEmpty(root) ? "" : Path.Combine(root, Application.productName);
+            }
+        }
 
         // ── Changelog par catégories ──
         [SerializeField] public string ChangelogAdded   = "";
@@ -257,18 +290,20 @@ namespace VaroniaBackOffice
         // ─── Build report data ────────────────────────────────────────────────────
         public static List<BuildMessage> LastBuildMessages;
         public static BuildReport        LastBuildReport;
-        static bool _endBuildCalled;
-        static bool _installAfterBuild; // "Build & Install" : installer l'APK après le build, sans zip/copy
-        static string _launchSerialAfterInstall; // "Build & Run" (Device Monitor) : device à lancer après l'install
-
-        static VaroniaBuild VaroniaBuild_;
+        static bool pipelineRunning;
         Vector2 _scrollLog;
 
         // ── Style cache ──
         static bool     stylesBuilt;
         static GUIStyle headerStyle;
         static GUIStyle sectionStyle;
-        static GUIStyle footerStyle;
+        static GUIStyle switchLabelStyle;
+        static readonly GUIContent buildOption = new GUIContent("Build", "Build the game in the local output folder.");
+        static readonly GUIContent zipOption = new GUIContent("Zip", "Package the build as a ZIP archive.");
+        static readonly GUIContent copyOption = new GUIContent("Copy to Server", "Copy the archives to the build server.");
+        static readonly GUIContent keepBuildsOption = new GUIContent("Keep same-day builds", "Append .1, .2, .3, and so on to successive server copies.");
+        static readonly GUIContent shortcutOption = new GUIContent("Create Windows shortcuts", "Create the listed shortcuts alongside the executable.");
+        static GUIStyle cardStyle;
         static GUIStyle buttonStyle;
         static GUIStyle tagStyle;
         static GUIStyle changelogStyle;
@@ -306,8 +341,6 @@ namespace VaroniaBackOffice
         {
             var w = GetWindow<VaroniaBuild>("Varonia Build");
             w.titleContent = new GUIContent("Varonia Build");
-            w.minSize = new Vector2(620, 960);
-            w.maxSize = new Vector2(620, 960);
         }
 
         void OnInspectorUpdate() => Repaint();
@@ -315,13 +348,51 @@ namespace VaroniaBackOffice
         protected void OnEnable()
         {
             stylesBuilt = false;
-            var data = EditorPrefs.GetString(Application.productName + "Build", JsonUtility.ToJson(this, false));
-            JsonUtility.FromJsonOverwrite(data, this);
-            VaroniaBuild_ = this;
+            string key = Application.productName + "Build";
+            bool firstOpen = !EditorPrefs.HasKey(key);
+            // Une fenêtre ouverte garde ses étapes pendant une recompilation des scripts.
+            string session = SessionState.GetString(EditorSessionKey, "");
+            if (string.IsNullOrEmpty(session))
+            {
+                session = Guid.NewGuid().ToString("N");
+                SessionState.SetString(EditorSessionKey, session);
+            }
+            var steps = windowSession == session ? (BuildEnabled, ZipBuild, CopyToServer) : (true, true, true);
+            LoadSettings(EditorPrefs.GetString(key, JsonUtility.ToJson(this, false)));
+            (BuildEnabled, ZipBuild, CopyToServer) = steps;
+            windowSession = session;
+            bool hadFixedPortraitSize = maxSize == new Vector2(620f, 960f);
+            maxSize = new Vector2(10000f, 10000f);
+            minSize = new Vector2(440f, 360f);
+            if (firstOpen || hadFixedPortraitSize) EditorApplication.delayCall += SetInitialWindowSize;
+        }
+
+        void LoadSettings(string json)
+        {
+            JsonUtility.FromJsonOverwrite(json, this);
+            var settings = JObject.Parse(json);
+            if (settings["windowsShortcuts"] == null && settings["shortcutArguments"] is JValue previous)
+                windowsShortcuts = new List<WindowsBuildShortcut>
+                {
+                    new WindowsBuildShortcut(Application.productName + " (options)", (string)previous ?? "")
+                };
+        }
+
+        void SetInitialWindowSize()
+        {
+            if (!this || docked || maximized) return;
+            Vector2 center = position.center;
+            Rect screen = UnityEditorInternal.InternalEditorUtility.GetBoundsOfDesktopAtPoint(center);
+            float width = Mathf.Min(DefaultWindowSize.x, screen.width - 24f);
+            float height = Mathf.Min(DefaultWindowSize.y, screen.height - 48f);
+            float x = Mathf.Clamp(center.x - width / 2f, screen.xMin + 12f, screen.xMax - width - 12f);
+            float y = Mathf.Clamp(center.y - height / 2f, screen.yMin + 24f, screen.yMax - height - 24f);
+            position = new Rect(x, y, width, height);
         }
 
         protected void OnDisable()
         {
+            EditorApplication.delayCall -= SetInitialWindowSize;
             EditorPrefs.SetString(Application.productName + "Build", JsonUtility.ToJson(this, false));
         }
 
@@ -381,8 +452,8 @@ namespace VaroniaBackOffice
         static void OnPipelineFault(string step, Exception e)
         {
             EditorUtility.ClearProgressBar();
-            UnityEngine.Debug.LogError($"[VaroniaBuild] Étape '{step}' échouée : {e}");
-            try { Buildwindows.SetState("ERREUR", $"{step} : {e.Message}", 1f); } catch { /* fenêtre absente */ }
+            UnityEngine.Debug.LogError($"[VaroniaBuild] Step '{step}' failed: {e}");
+            try { Buildwindows.SetState("ERROR", $"{step} : {e.Message}", 1f); } catch { /* fenêtre absente */ }
         }
 
         // ── Style builder ─────────────────────────────────────────────────────────
@@ -422,20 +493,22 @@ namespace VaroniaBackOffice
 
             sectionStyle = new GUIStyle
             {
-                fontSize  = 10,
+                fontSize  = 11,
                 fontStyle = FontStyle.Bold,
-                normal    = { textColor = colTextMuted },
-                padding   = new RectOffset(0, 0, 6, 2),
-                margin    = new RectOffset(0, 0, 4, 0),
+                alignment = TextAnchor.MiddleLeft,
+                normal    = { textColor = colTextSecond },
             };
 
-            footerStyle = new GUIStyle
+            switchLabelStyle = new GUIStyle(EditorStyles.label)
             {
-                fontSize  = 9,
-                normal    = { textColor = colTextMuted },
-                alignment = TextAnchor.MiddleCenter,
-                padding   = new RectOffset(0, 0, 6, 6),
+                fontSize = 12,
+                alignment = TextAnchor.MiddleLeft,
+                normal = { textColor = colTextPrimary },
+                padding = new RectOffset(0, 46, 0, 0),
+                clipping = TextClipping.Clip,
             };
+
+            cardStyle = new GUIStyle { padding = new RectOffset(12, 12, 10, 10), stretchWidth = true };
 
             buttonStyle = new GUIStyle
             {
@@ -454,8 +527,8 @@ namespace VaroniaBackOffice
             {
                 fontSize = 11,
                 normal   = { textColor = colTextPrimary, background = texChangelogBg },
-                focused  = { textColor = colTextPrimary },
-                padding  = new RectOffset(8, 8, 6, 6),
+                focused  = { textColor = colTextPrimary, background = texChangelogBg },
+                padding  = new RectOffset(6, 6, 4, 4),
                 wordWrap = true,
             };
 
@@ -466,7 +539,7 @@ namespace VaroniaBackOffice
                 alignment = TextAnchor.MiddleCenter,
                 normal    = { textColor = colTextMuted,   background = texTypeOff },
                 hover     = { textColor = colTextPrimary, background = MakeRoundedTex(32, 32, new Color(0.24f, 0.24f, 0.32f, 1f), 6) },
-                padding   = new RectOffset(12, 12, 8, 8),
+                padding   = new RectOffset(6, 6, 4, 4),
                 margin    = new RectOffset(2, 2, 0, 0),
                 border    = new RectOffset(6, 6, 6, 6),
             };
@@ -497,7 +570,8 @@ namespace VaroniaBackOffice
             catch { }
 
             bool has7Zip      = !string.IsNullOrEmpty(EditorPrefs.GetString("VBO_7ZipPath"));
-            bool hasBuildPath = !string.IsNullOrEmpty(EditorPrefs.GetString("VBO_BuildPath"));
+            string outputDirectory = DefaultBuildDirectory;
+            bool hasBuildPath = !string.IsNullOrEmpty(outputDirectory);
             bool hasServer    = !string.IsNullOrEmpty(EditorPrefs.GetString("VBO_BuildServerPath"));
             // Source de content sur le NAS : testé en tâche de fond (OnGUI tourne 10 fois/s, un partage lent figeait l'éditeur)
             bool hasContent   =  NetworkPathProbe.DirectoryExists(EditorPrefs.GetString("VBO_ContentSourcePath") + "/" + Application.productName);
@@ -506,13 +580,19 @@ namespace VaroniaBackOffice
             EditorGUILayout.Space(12);
 
             // ── Titre ──
+            var activeTarget = EditorUserBuildSettings.activeBuildTarget;
             EditorGUILayout.BeginHorizontal();
             GUILayout.Space(16);
-            GUILayout.Label("VARONIA BUILD", headerStyle);
+            DrawBuildLogo(activeTarget);
+            GUILayout.Space(10);
+            GUILayout.Label("VARONIA BUILD", headerStyle, GUILayout.Height(BuildLogoSize));
             GUILayout.FlexibleSpace();
 
+            EditorGUILayout.BeginVertical(GUILayout.Height(BuildLogoSize), GUILayout.ExpandWidth(false));
+            GUILayout.FlexibleSpace();
+            EditorGUILayout.BeginHorizontal(GUILayout.ExpandWidth(false));
+
             // Icone + nom de la plateforme cible active (Build Settings d'Unity)
-            var activeTarget = EditorUserBuildSettings.activeBuildTarget;
             string targetLabel;
             string iconName;
             switch (activeTarget)
@@ -558,8 +638,13 @@ namespace VaroniaBackOffice
             pill.normal.background = _cachedPillTex;
             GUILayout.Label(pillText, pill);
 
+            EditorGUILayout.EndHorizontal();
+            GUILayout.FlexibleSpace();
+            EditorGUILayout.EndVertical();
             GUILayout.Space(16);
             EditorGUILayout.EndHorizontal();
+
+            settingsScroll = EditorGUILayout.BeginScrollView(settingsScroll);
 
             // ── Récap éditable : nom du jeu · compagnie (PlayerSettings) ──
             var recapLblStyle = new GUIStyle
@@ -591,16 +676,25 @@ namespace VaroniaBackOffice
 
             EditorGUILayout.Space(12);
 
+            bool twoColumns = position.width >= TwoColumnWidth;
+            EditorGUILayout.BeginHorizontal(GUILayout.ExpandHeight(false));
+            GUILayout.Space(12);
+            // Laisser la place au défilement vertical quand les options ou l'historique sont ouverts.
+            GUILayoutOption leftWidth = twoColumns ? GUILayout.Width(Mathf.Floor((position.width - 40f) * 0.48f)) : GUILayout.ExpandWidth(true);
+            EditorGUILayout.BeginVertical(leftWidth, GUILayout.ExpandHeight(false));
+
+            DrawBuildSettings(activeTarget, outputDirectory);
+            GUILayout.Space(8);
             // ── Card Statut ──
             Color statusAccent = !canBuild ? colError : (!hasContent || !hasServer) ? colWarn : colAccent;
             DrawCard(() =>
             {
-                DrawSectionLabel("STATUT  ·  GAME ID " + (hasGameId ? gameId : "—"));
+                DrawSectionLabel("STATUS  ·  GAME ID " + (hasGameId ? gameId : "—"));
                 EditorGUILayout.Space(4);
                 DrawDivider();
                 EditorGUILayout.Space(6);
                 DrawStatusRow("Game ID",     hasGameId,    gameId, "Not set",  isError: true);
-                DrawStatusRow("Build Path",  hasBuildPath, "OK",   "Not set",  isError: true);
+                DrawStatusRow("Build Path",  hasBuildPath, outputDirectory, "Not set", isError: true);
                 DrawStatusRow("7-Zip",       has7Zip,      "OK",   "Not set",  isError: true);
                 DrawStatusRow("Server Path", hasServer,    "OK",   "Not set",  isError: false);
                 DrawStatusRow("Content",     hasContent,   "Found","Missing",  isError: false);
@@ -618,7 +712,7 @@ namespace VaroniaBackOffice
 
                 DrawStatusRow("Language (local)", hasLangSrc,
                     hasLangSrc ? string.Join(", ", LanguageFolders(langSrc)) : "",
-                    "Aucun dossier Language", isError: false);
+                    "No Language folder", isError: false);
 
                 EditorGUILayout.Space(4);
                 EditorGUILayout.BeginHorizontal();
@@ -631,18 +725,177 @@ namespace VaroniaBackOffice
                 };
 
                 using (new EditorGUI.DisabledScope(!hasLangSrc || !hasDstRoot))
-                    if (GUILayout.Button(new GUIContent("📥  Importer Language → Content",
+                    if (GUILayout.Button(new GUIContent("📥  Import Language into Content",
                             hasDstRoot
-                                ? "Copie le dossier Language de cette machine dans la source de content, qui part dans Content.zip."
-                                : "Renseigne d'abord le Content Source Path dans les réglages."),
+                                ? "Copy this machine's Language folder into the content source for Content.zip."
+                                : "Set the Content Source Path in Settings first."),
                             importBtnStyle, GUILayout.Height(22), GUILayout.Width(210)))
                         ImportLanguageToContent(langSrc, langDst);
 
                 EditorGUILayout.EndHorizontal();
             }, statusAccent);
 
-            EditorGUILayout.Space(8);
+            if (twoColumns)
+            {
+                EditorGUILayout.EndVertical();
+                GUILayout.Space(12);
+                EditorGUILayout.BeginVertical(GUILayout.MinWidth(0), GUILayout.ExpandWidth(true), GUILayout.ExpandHeight(false));
+            }
+            else GUILayout.Space(8);
 
+            float changelogHeight = twoColumns ? Mathf.Clamp(position.height - 294f, 220f, 420f) : 220f;
+            DrawReleaseNotes(gameId, changelogHeight);
+
+            EditorGUILayout.EndVertical();
+            GUILayout.Space(12);
+            EditorGUILayout.EndHorizontal();
+            GUILayout.Space(6);
+            EditorGUILayout.EndScrollView();
+
+            EditorGUILayout.Space(6);
+            EditorGUILayout.BeginHorizontal();
+            GUILayout.Space(12);
+            if (twoColumns)
+            {
+                DrawFolderButtons(gameId, outputDirectory, GUILayout.Width(124));
+                GUILayout.FlexibleSpace();
+            }
+            DrawBuildButton(gameId, canBuild, twoColumns ? GUILayout.Width(232) : GUILayout.ExpandWidth(true));
+            GUILayout.Space(12);
+            EditorGUILayout.EndHorizontal();
+
+            if (!twoColumns)
+            {
+                EditorGUILayout.BeginHorizontal();
+                GUILayout.Space(12);
+                DrawFolderButtons(gameId, outputDirectory, GUILayout.ExpandWidth(true));
+                GUILayout.Space(12);
+                EditorGUILayout.EndHorizontal();
+            }
+
+            // ── Android : Build & Install / Install (dernier APK) ──
+            if (activeTarget == BuildTarget.Android)
+            {
+                EditorGUILayout.Space(6);
+                EditorGUILayout.BeginHorizontal();
+                GUILayout.Space(12);
+
+                var andStyle = new GUIStyle(buttonStyle);
+                andStyle.normal.background = MakeRoundedTex(32, 32, new Color(0.45f, 0.75f, 0.40f, 0.18f), 5);
+                andStyle.normal.textColor  = new Color(0.60f, 0.90f, 0.45f, 1f);
+                andStyle.hover.textColor   = Color.white;
+
+                using (new EditorGUI.DisabledScope(!canBuild || PipelineBusy))
+                {
+                    if (GUILayout.Button(new GUIContent("📲  BUILD & INSTALL",
+                            "Build the APK and install it on the ADB device. The Zip and Copy to Server steps are skipped."),
+                            andStyle, GUILayout.Height(30)))
+                    {
+                        StartPipeline(gameId, install: true);
+                    }
+                }
+
+                GUILayout.Space(4);
+
+                bool apkExists = NetworkPathProbe.FileExists(ApkPath()); // dossier de build, parfois sur le réseau
+                using (new EditorGUI.DisabledScope(!apkExists || PipelineBusy))
+                {
+                    if (GUILayout.Button(new GUIContent(apkExists ? "📲  INSTALL (LATEST APK)" : "📲  INSTALL (NO APK)",
+                            "Install the latest APK on the ADB device."),
+                            andStyle, GUILayout.Height(30)))
+                        InstallLastApk();
+                }
+
+                GUILayout.Space(12);
+                EditorGUILayout.EndHorizontal();
+            }
+            EditorGUILayout.Space(8);
+        }
+
+        void DrawBuildLogo(BuildTarget activeTarget)
+        {
+            // Varonia packages desktop runs as Windows. For Android this field edits
+            // the default project icon and leaves platform-specific icon layers intact.
+            bool defaultIcon = activeTarget == BuildTarget.Android;
+            var group = defaultIcon ? BuildTargetGroup.Unknown : BuildTargetGroup.Standalone;
+            Texture2D assigned = GetBuildIcons(group).FirstOrDefault(icon => icon != null);
+            Texture2D preview = assigned;
+            if (preview == null && !defaultIcon)
+                preview = GetBuildIcons(BuildTargetGroup.Unknown).FirstOrDefault(icon => icon != null);
+
+            string tooltip = defaultIcon
+                ? "Change the default project icon in Player Settings."
+                : "Change the Windows icon at all sizes. Clear this field to restore the default project icon.";
+            Rect rect = EditorGUILayout.GetControlRect(false, BuildLogoSize, GUILayout.Width(BuildLogoSize));
+            using (new EditorGUI.DisabledScope(PipelineBusy))
+            {
+                EditorGUI.BeginChangeCheck();
+                var selected = (Texture2D)EditorGUI.ObjectField(rect, new GUIContent("", tooltip), preview,
+                    typeof(Texture2D), allowSceneObjects: false);
+                if (EditorGUI.EndChangeCheck() && selected != assigned)
+                    SetBuildLogo(group, selected);
+            }
+        }
+
+        static Texture2D[] GetBuildIcons(BuildTargetGroup group)
+        {
+#if UNITY_2021_2_OR_NEWER
+            return PlayerSettings.GetIcons(NamedBuildTarget.FromBuildTargetGroup(group), IconKind.Application);
+#else
+            return PlayerSettings.GetIconsForTargetGroup(group, IconKind.Application);
+#endif
+        }
+
+        static void SetBuildLogo(BuildTargetGroup group, Texture2D icon)
+        {
+#if UNITY_2021_2_OR_NEWER
+            var target = NamedBuildTarget.FromBuildTargetGroup(group);
+            int count = PlayerSettings.GetIconSizes(target, IconKind.Application).Length;
+#else
+            int count = PlayerSettings.GetIconSizesForTargetGroup(group, IconKind.Application).Length;
+#endif
+            Texture2D[] icons = icon == null ? Array.Empty<Texture2D>() : Enumerable.Repeat(icon, count).ToArray();
+#if UNITY_2021_2_OR_NEWER
+            PlayerSettings.SetIcons(target, icons, IconKind.Application);
+#else
+            PlayerSettings.SetIconsForTargetGroup(group, icons, IconKind.Application);
+#endif
+        }
+
+        void DrawBuildSettings(BuildTarget activeTarget, string outputDirectory)
+        {
+            DrawCard(() =>
+            {
+                EditorGUILayout.BeginHorizontal();
+                GUILayout.Label("BUILD TYPE", sectionStyle, GUILayout.Width(80), GUILayout.Height(28));
+                if (GUILayout.Button("NORMAL", Normal ? buildTypeBtnOn : buildTypeBtnOff, GUILayout.Height(28), GUILayout.ExpandWidth(true)))
+                { Normal = true; BetaVersion = false; LTS = false; }
+                if (GUILayout.Button("BETA", BetaVersion ? buildTypeBtnOn : buildTypeBtnOff, GUILayout.Height(28), GUILayout.ExpandWidth(true)))
+                { BetaVersion = true; Normal = false; LTS = false; }
+                if (GUILayout.Button("LTS", LTS ? buildTypeBtnOn : buildTypeBtnOff, GUILayout.Height(28), GUILayout.ExpandWidth(true)))
+                { LTS = true; Normal = false; BetaVersion = false; }
+                EditorGUILayout.EndHorizontal();
+            }, colAccent);
+
+            GUILayout.Space(8);
+            // ── Card Options (toggles indépendants) ──
+            DrawCard(() =>
+            {
+                DrawSectionLabel("OPTIONS");
+                EditorGUILayout.Space(4);
+                DrawDivider();
+                EditorGUILayout.Space(6);
+                BuildEnabled = DrawSwitch(buildOption, BuildEnabled);
+                ZipBuild = DrawSwitch(zipOption, ZipBuild);
+                CopyToServer = DrawSwitch(copyOption, CopyToServer);
+                EditorGUILayout.Space(4);
+                showAdvancedOptions = EditorGUILayout.Foldout(showAdvancedOptions, "Advanced Options", true);
+                if (showAdvancedOptions) DrawAdvancedOptions(activeTarget, outputDirectory);
+            }, colTextMuted);
+        }
+
+        void DrawReleaseNotes(string gameId, float changelogHeight)
+        {
             // ── Card ChangeLog (catégories) ──
             DrawCard(() =>
             {
@@ -651,7 +904,7 @@ namespace VaroniaBackOffice
                 DrawDivider();
                 EditorGUILayout.Space(6);
 
-                _scrollLog = EditorGUILayout.BeginScrollView(_scrollLog, GUILayout.Height(220));
+                _scrollLog = EditorGUILayout.BeginScrollView(_scrollLog, GUILayout.Height(changelogHeight));
 
                 DrawChangelogCategory("✦  ADDED", ref ChangelogAdded, new Color(0.30f, 0.85f, 0.65f, 1f));
                 EditorGUILayout.Space(4);
@@ -681,16 +934,16 @@ namespace VaroniaBackOffice
                                  || !string.IsNullOrEmpty(ChangelogNotes);
 
                 using (new EditorGUI.DisabledScope(!hasChangelog))
-                    if (GUILayout.Button("Copy changelog on clipboard", clearBtnStyle, GUILayout.Height(22), GUILayout.Width(190)))
+                    if (GUILayout.Button("Copy Changelog", clearBtnStyle, GUILayout.Height(24)))
                     {
                         EditorGUIUtility.systemCopyBuffer =
-                            BuildChangelogText(hasGameId ? gameId.Trim() : "—");
-                        ShowNotification(new GUIContent("Changelog copié"));
+                            BuildChangelogText(!string.IsNullOrEmpty(gameId) ? gameId.Trim() : "—");
+                        ShowNotification(new GUIContent("Changelog copied"));
                     }
 
                 GUILayout.Space(4);
 
-                if (GUILayout.Button("Vider les champs", clearBtnStyle, GUILayout.Height(22), GUILayout.Width(120)))
+                if (GUILayout.Button("Clear Fields", clearBtnStyle, GUILayout.Height(24)))
                 {
                     ChangelogAdded = ChangelogChanged = ChangelogFixed = ChangelogRemoved = ChangelogNotes = "";
                 }
@@ -703,7 +956,7 @@ namespace VaroniaBackOffice
             DrawCard(() =>
             {
                 EditorGUILayout.BeginHorizontal();
-                DrawSectionLabel("HISTORIQUE");
+                DrawSectionLabel("HISTORY");
                 GUILayout.FlexibleSpace();
 
                 var toggleHistStyle = new GUIStyle
@@ -715,8 +968,8 @@ namespace VaroniaBackOffice
                     padding   = new RectOffset(8, 8, 4, 4),
                 };
                 string histLabel = _showHistory
-                    ? $"▼  Masquer ({ChangelogHistory.Count})"
-                    : $"▶  Afficher ({ChangelogHistory.Count})";
+                    ? $"▼  Hide ({ChangelogHistory.Count})"
+                    : $"▶  Show ({ChangelogHistory.Count})";
                 if (GUILayout.Button(histLabel, toggleHistStyle, GUILayout.Height(20)))
                     _showHistory = !_showHistory;
 
@@ -779,83 +1032,41 @@ namespace VaroniaBackOffice
                         alignment = TextAnchor.MiddleCenter,
                         normal    = { textColor = colTextMuted },
                     };
-                    GUILayout.Label("Aucun historique", emptyStyle);
+                    GUILayout.Label("No changelog history", emptyStyle);
                     EditorGUILayout.Space(8);
                 }
             }, colTextMuted);
+        }
 
-            EditorGUILayout.Space(8);
-
-            // ── Card Build Type ──
-            DrawCard(() =>
-            {
-                DrawSectionLabel("BUILD TYPE");
-                EditorGUILayout.Space(4);
-                DrawDivider();
-                EditorGUILayout.Space(8);
-                EditorGUILayout.BeginHorizontal();
-                GUILayout.FlexibleSpace();
-                if (GUILayout.Button("NORMAL", Normal      ? buildTypeBtnOn : buildTypeBtnOff, GUILayout.Height(32), GUILayout.MinWidth(110)))
-                { Normal = true; BetaVersion = false; LTS = false; }
-                GUILayout.Space(4);
-                if (GUILayout.Button("BETA",   BetaVersion ? buildTypeBtnOn : buildTypeBtnOff, GUILayout.Height(32), GUILayout.MinWidth(110)))
-                { BetaVersion = true; Normal = false; LTS = false; }
-                GUILayout.Space(4);
-                if (GUILayout.Button("LTS",    LTS         ? buildTypeBtnOn : buildTypeBtnOff, GUILayout.Height(32), GUILayout.MinWidth(110)))
-                { LTS = true; Normal = false; BetaVersion = false; }
-                GUILayout.FlexibleSpace();
-                EditorGUILayout.EndHorizontal();
-                EditorGUILayout.Space(4);
-            }, colAccent);
-
-            EditorGUILayout.Space(8);
-
-            // ── Card Options (toggles indépendants) ──
-            DrawCard(() =>
-            {
-                DrawSectionLabel("OPTIONS");
-                EditorGUILayout.Space(4);
-                DrawDivider();
-                EditorGUILayout.Space(6);
-                DrawToggleRow(ref SkipBuild,    "Skip Build",       "Ne pas compiler, utiliser le build existant");
-                EditorGUILayout.Space(2);
-                DrawToggleRow(ref ZipBuild,     "Zip Build",        "Compresser le build en archive ZIP");
-                EditorGUILayout.Space(2);
-                DrawToggleRow(ref CopyToServer, "Copy to Server",   "Copier les archives sur le serveur de build");
-                EditorGUILayout.Space(2);
-                DrawToggleRow(ref DontOverwriteSameDay, "Don't Overwrite Same Day", "Si un dossier de build du jour existe deja sur le serveur, ajouter un suffixe .1, .2, .3 ... au lieu d'ecraser");
-            }, colTextMuted);
-
-            EditorGUILayout.Space(12);
-
-            // ── Bouton principal ──
-            GUI.enabled = canBuild;
-            EditorGUILayout.BeginHorizontal();
-            GUILayout.Space(12);
-
+        void DrawBuildButton(string gameId, bool canBuild, GUILayoutOption width)
+        {
             string buildLabel;
             Color  buildCol;
 
-            if (!SkipBuild)
+            if (PipelineBusy)
+            {
+                buildLabel = "IN PROGRESS…";
+                buildCol = colBtnNormal;
+            }
+            else if (BuildEnabled)
             {
                 buildLabel = "🛠️  BUILD";
                 buildCol   = colAccent;
             }
             else if (ZipBuild)
             {
-                buildLabel = "⚙️  ZIP" + (CopyToServer ? " & DEPLOY" : "");
+                buildLabel = CopyToServer ? "ZIP + COPY TO SERVER" : "ZIP";
                 buildCol   = colWarn;
             }
             else if (CopyToServer)
             {
-                buildLabel = "📤  DEPLOY";
+                buildLabel = "COPY TO SERVER";
                 buildCol   = colWarn;
             }
             else
             {
-                buildLabel = "⚠️  RIEN À FAIRE";
+                buildLabel = "Select a step";
                 buildCol   = colError;
-                GUI.enabled = false;
             }
 
             if (_cachedBuildNormalTex == null || _cachedBuildCol != buildCol)
@@ -868,7 +1079,7 @@ namespace VaroniaBackOffice
 
             var buildBtnStyle = new GUIStyle
             {
-                fontSize  = 22,
+                fontSize  = 17,
                 fontStyle = FontStyle.Bold,
                 alignment = TextAnchor.MiddleCenter,
                 normal    = { textColor = Color.white, background = _cachedBuildNormalTex },
@@ -877,22 +1088,15 @@ namespace VaroniaBackOffice
                 border    = new RectOffset(8, 8, 8, 8),
             };
 
-            if (GUILayout.Button(buildLabel, buildBtnStyle, GUILayout.Height(58)))
+            using (new EditorGUI.DisabledScope(!canBuild || PipelineBusy || (!BuildEnabled && !ZipBuild && !CopyToServer)))
             {
-                savelog();
-                StartPipeline(gameId);
+                if (GUILayout.Button(buildLabel, buildBtnStyle, width, GUILayout.Height(38)))
+                    StartPipeline(gameId);
             }
+        }
 
-            GUILayout.Space(12);
-            EditorGUILayout.EndHorizontal();
-            GUI.enabled = true;
-
-            EditorGUILayout.Space(8);
-
-            // ── Boutons dossiers ──
-            EditorGUILayout.BeginHorizontal();
-            GUILayout.Space(12);
-
+        void DrawFolderButtons(string gameId, string outputDirectory, GUILayoutOption width)
+        {
             var folderStyle = new GUIStyle(buttonStyle);
             if (_cachedFolderTex == null)
                 _cachedFolderTex = MakeRoundedTex(32, 32, new Color(colAccent.r, colAccent.g, colAccent.b, 0.13f), 5);
@@ -900,59 +1104,32 @@ namespace VaroniaBackOffice
             folderStyle.normal.textColor  = colAccent;
             folderStyle.hover.textColor   = Color.white;
 
-            if (GUILayout.Button("📁  Server Path", folderStyle, GUILayout.Height(30)))
-                EditorUtility.RevealInFinder(EditorPrefs.GetString("VBO_BuildServerPath") + "/" + gameId);
+            string serverRoot = EditorPrefs.GetString("VBO_BuildServerPath");
+            using (new EditorGUI.DisabledScope(string.IsNullOrWhiteSpace(serverRoot) || string.IsNullOrWhiteSpace(gameId)))
+                if (GUILayout.Button("📁  Server Path", folderStyle, width, GUILayout.Height(30)))
+                    OpenFolder(serverRoot, gameId.Trim());
 
             GUILayout.Space(4);
 
-            if (GUILayout.Button("📁  Build Path", folderStyle, GUILayout.Height(30)))
-                EditorUtility.RevealInFinder(EditorPrefs.GetString("VBO_BuildPath") + "/" + Application.productName);
+            using (new EditorGUI.DisabledScope(string.IsNullOrWhiteSpace(outputDirectory)))
+                if (GUILayout.Button("📁  Build Path", folderStyle, width, GUILayout.Height(30)))
+                    OpenFolder(outputDirectory);
+        }
 
-            GUILayout.Space(12);
-            EditorGUILayout.EndHorizontal();
-
-            // ── Android : Build & Install / Install (dernier APK) ──
-            if (activeTarget == BuildTarget.Android)
+        static async void OpenFolder(string path, string subfolder = null)
+        {
+            try
             {
-                EditorGUILayout.Space(6);
-                EditorGUILayout.BeginHorizontal();
-                GUILayout.Space(12);
-
-                var andStyle = new GUIStyle(buttonStyle);
-                andStyle.normal.background = MakeRoundedTex(32, 32, new Color(0.45f, 0.75f, 0.40f, 0.18f), 5);
-                andStyle.normal.textColor  = new Color(0.60f, 0.90f, 0.45f, 1f);
-                andStyle.hover.textColor   = Color.white;
-
-                using (new EditorGUI.DisabledScope(!canBuild))
-                {
-                    if (GUILayout.Button(new GUIContent("📲  BUILD & INSTALL",
-                            "Build l'APK puis l'installe sur le device ADB (sans zip / copie serveur)."),
-                            andStyle, GUILayout.Height(30)))
-                    {
-                        _installAfterBuild = true;
-                        savelog();
-                        StartPipeline(gameId);
-                    }
-                }
-
-                GUILayout.Space(4);
-
-                bool apkExists = NetworkPathProbe.FileExists(ApkPath()); // dossier de build, parfois sur le réseau
-                using (new EditorGUI.DisabledScope(!apkExists))
-                {
-                    if (GUILayout.Button(new GUIContent(apkExists ? "📲  INSTALL (dernier APK)" : "📲  INSTALL (aucun APK)",
-                            "Installe le dernier APK buildé sur le device ADB."),
-                            andStyle, GUILayout.Height(30)))
-                        InstallLastApk();
-                }
-
-                GUILayout.Space(12);
-                EditorGUILayout.EndHorizontal();
+                string directory = Path.GetFullPath(subfolder == null ? path : Path.Combine(path, subfolder));
+                if (await Task.Run(() => Directory.Exists(directory)))
+                    EditorUtility.OpenWithDefaultApp(directory);
+                else
+                    UnityEngine.Debug.LogWarning($"[VaroniaBuild] Folder missing or inaccessible: {directory}");
             }
-
-            EditorGUILayout.Space(6);
-            GUILayout.Label("Varonia Back Office  ·  Build Pipeline", footerStyle);
-            EditorGUILayout.Space(6);
+            catch (Exception e)
+            {
+                UnityEngine.Debug.LogWarning($"[VaroniaBuild] Could not open the folder: {e.Message}");
+            }
         }
 
         // ─── Row helpers ──────────────────────────────────────────────────────────
@@ -967,48 +1144,120 @@ namespace VaroniaBackOffice
 
             var lblStyle = new GUIStyle { fontSize = 11, normal = { textColor = colTextSecond }, padding = new RectOffset(0, 0, 2, 2) };
             GUILayout.Label(label, lblStyle, GUILayout.Width(100));
-            GUILayout.FlexibleSpace();
 
             var valStyle = new GUIStyle { fontSize = 11, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleRight, normal = { textColor = col }, padding = new RectOffset(0, 0, 2, 2) };
-            GUILayout.Label(ok ? okText : errText, valStyle);
+            string value = ok ? okText : errText;
+            valStyle.clipping = TextClipping.Clip;
+            GUILayout.Label(new GUIContent(value, value), valStyle, GUILayout.MinWidth(0), GUILayout.ExpandWidth(true));
             EditorGUILayout.EndHorizontal();
         }
 
-        void DrawToggleRow(ref bool value, string label, string tooltip = "")
+        void DrawAdvancedOptions(BuildTarget target, string directory)
         {
+            EditorGUILayout.LabelField(new GUIContent("Default Build Folder", "The game and its archive are written directly to this folder."));
             EditorGUILayout.BeginHorizontal();
-            EditorGUI.BeginChangeCheck();
-            bool v = EditorGUILayout.Toggle(value, GUILayout.Width(20));
-            if (EditorGUI.EndChangeCheck()) value = v;
-
-            var lblStyle = new GUIStyle { fontSize = 11, normal = { textColor = value ? colTextPrimary : colTextSecond }, padding = new RectOffset(4, 0, 3, 3) };
-            GUILayout.Label(new GUIContent(label, tooltip), lblStyle);
-            GUILayout.FlexibleSpace();
+            EditorGUILayout.SelectableLabel(directory, EditorStyles.textField, GUILayout.MinWidth(0), GUILayout.ExpandWidth(true), GUILayout.Height(EditorGUIUtility.singleLineHeight));
+            if (GUILayout.Button("Browse…", GUILayout.ExpandWidth(false)))
+            {
+                string selected = EditorUtility.OpenFolderPanel("Choose the local build folder", directory, "");
+                if (!string.IsNullOrEmpty(selected))
+                    EditorUserSettings.SetConfigValue(BuildDirectoryKey, Path.GetFullPath(selected));
+            }
+            using (new EditorGUI.DisabledScope(string.IsNullOrEmpty(EditorUserSettings.GetConfigValue(BuildDirectoryKey))))
+                if (GUILayout.Button(new GUIContent("Reset", "Use the game's folder under the Varonia root."), GUILayout.ExpandWidth(false)))
+                    EditorUserSettings.SetConfigValue(BuildDirectoryKey, "");
             EditorGUILayout.EndHorizontal();
+
+            var localBuildNote = new GUIStyle(EditorStyles.wordWrappedLabel)
+            {
+                fontStyle = FontStyle.Italic,
+                normal = { textColor = new Color(1f, 0.62f, 0.30f) }
+            };
+            EditorGUILayout.LabelField("This folder is for local build output only. Server copies use the configured server path.", localBuildNote);
+
+            DontOverwriteSameDay = DrawSwitch(keepBuildsOption, DontOverwriteSameDay);
+            if (!SupportsWindowsShortcut(target)) return;
+            createWindowsShortcut = DrawSwitch(shortcutOption, createWindowsShortcut);
+            if (createWindowsShortcut) DrawWindowsShortcuts();
+        }
+
+        void DrawWindowsShortcuts()
+        {
+            int removeAt = -1;
+            for (int i = 0; i < windowsShortcuts.Count; i++)
+            {
+                var shortcut = windowsShortcuts[i];
+                EditorGUILayout.BeginVertical(EditorStyles.helpBox);
+                EditorGUILayout.BeginHorizontal();
+                GUILayout.Label(new GUIContent("Name", "Shortcut file name (.lnk)"), GUILayout.Width(68));
+                shortcut.Name = EditorGUILayout.TextField(shortcut.Name, GUILayout.MinWidth(0));
+                if (GUILayout.Button("Remove", GUILayout.ExpandWidth(false))) removeAt = i;
+                EditorGUILayout.EndHorizontal();
+                EditorGUILayout.BeginHorizontal();
+                GUILayout.Label(new GUIContent("Arguments", "Example: -fps -screen-fullscreen 0"), GUILayout.Width(68));
+                shortcut.Arguments = EditorGUILayout.TextField(shortcut.Arguments, GUILayout.MinWidth(0));
+                EditorGUILayout.EndHorizontal();
+                EditorGUILayout.EndVertical();
+                windowsShortcuts[i] = shortcut;
+            }
+
+            if (removeAt >= 0)
+            {
+                GUI.FocusControl(null);
+                windowsShortcuts.RemoveAt(removeAt);
+            }
+            if (GUILayout.Button("Add Shortcut", GUILayout.ExpandWidth(false)))
+            {
+                int number = windowsShortcuts.Count + 1;
+                string name;
+                do { name = "Shortcut " + number++; }
+                while (windowsShortcuts.Any(s => string.Equals(s.FileName, name + ".lnk", StringComparison.OrdinalIgnoreCase)));
+                windowsShortcuts.Add(new WindowsBuildShortcut(name));
+            }
+
+            string error = VaroniaBuildShortcut.GetValidationError(windowsShortcuts);
+            if (error != null) EditorGUILayout.HelpBox(error, MessageType.Error);
+        }
+
+        static bool SupportsWindowsShortcut(BuildTarget target) =>
+            Application.platform == RuntimePlatform.WindowsEditor &&
+            (target == BuildTarget.StandaloneWindows64 || target == BuildTarget.StandaloneWindows);
+
+        static bool DrawSwitch(GUIContent option, bool value)
+        {
+            Rect row = EditorGUILayout.GetControlRect(false, 24f, GUIStyle.none, GUILayout.MinWidth(0), GUILayout.ExpandWidth(true));
+            GUI.SetNextControlName(option.text);
+            bool enabled = EditorGUI.Toggle(row, value, GUIStyle.none);
+            GUI.Label(row, option, switchLabelStyle);
+            EditorGUIUtility.AddCursorRect(row, MouseCursor.Link);
+
+            if (Event.current.type == EventType.Repaint)
+            {
+                var track = new Rect(row.xMax - 38f, Mathf.Round(row.center.y - 10f), 36f, 20f);
+                if (GUI.GetNameOfFocusedControl() == option.text)
+                {
+                    var outline = new Rect(track.x - 2f, track.y - 2f, track.width + 4f, track.height + 4f);
+                    GUI.DrawTexture(outline, Texture2D.whiteTexture, ScaleMode.StretchToFill, true, 0f, colTextPrimary, 0f, 12f);
+                }
+                GUI.DrawTexture(track, Texture2D.whiteTexture, ScaleMode.StretchToFill, true, 0f, enabled ? colAccent : colTextMuted, 0f, 10f);
+                var thumb = new Rect(enabled ? track.xMax - 18f : track.x + 2f, track.y + 2f, 16f, 16f);
+                GUI.DrawTexture(thumb, Texture2D.whiteTexture, ScaleMode.StretchToFill, true, 0f, Color.white, 0f, 8f);
+            }
+            return enabled;
         }
 
         // ─── Draw helpers ─────────────────────────────────────────────────────────
 
         void DrawCard(Action content, Color accentColor)
         {
-            EditorGUILayout.BeginHorizontal();
-            GUILayout.Space(12);
-            EditorGUILayout.BeginVertical();
-
-            Rect r = EditorGUILayout.BeginVertical();
-            r.x -= 4; r.width += 8; r.y -= 4; r.height += 8;
-
-            EditorGUI.DrawRect(r, colCard);
-            EditorGUI.DrawRect(new Rect(r.x, r.y, r.width, 2), accentColor);
-
-            GUILayout.Space(12);
+            Rect r = EditorGUILayout.BeginVertical(cardStyle, GUILayout.ExpandHeight(false));
+            if (Event.current.type == EventType.Repaint)
+            {
+                EditorGUI.DrawRect(r, colCard);
+                EditorGUI.DrawRect(new Rect(r.x, r.y, r.width, 2), accentColor);
+            }
             content();
-            GUILayout.Space(12);
-
             EditorGUILayout.EndVertical();
-            EditorGUILayout.EndVertical();
-            GUILayout.Space(12);
-            EditorGUILayout.EndHorizontal();
         }
 
         void DrawSectionLabel(string text) => GUILayout.Label(text, sectionStyle);
@@ -1052,45 +1301,45 @@ namespace VaroniaBackOffice
             }
 
             string msg =
-                "Le dossier Language de CETTE machine va être copié dans la source de content.\n\n" +
+                "This machine's Language folder will be copied into the content source.\n\n" +
                 $"Source        : {src}\n" +
                 $"Destination : {dst}\n\n" +
-                $"Langues locales : {(srcLangs.Length > 0 ? string.Join(", ", srcLangs) : "(aucune)")}\n\n";
+                $"Local languages: {(srcLangs.Length > 0 ? string.Join(", ", srcLangs) : "(none)")}\n\n";
 
             if (dstExists)
             {
-                msg += "⚠  Un dossier Language existe DÉJÀ à destination : il sera intégralement remplacé.\n";
+                msg += "⚠  The existing Language folder at the destination will be replaced in full.\n";
                 if (lost.Count > 0)
-                    msg += $"⚠  Ces langues présentes à destination seront PERDUES : {string.Join(", ", lost)}\n";
+                    msg += $"⚠  These languages will be removed from the destination: {string.Join(", ", lost)}\n";
                 msg += "\n";
             }
 
-            msg += "Cette source est celle qui part dans Content.zip vers tous les postes.\n" +
-                   "Assure-toi que ta loca locale est bien la version de référence.";
+            msg += "This content is distributed to all stations in Content.zip.\n" +
+                   "Make sure the local translations are the version you want to distribute.";
 
-            if (!EditorUtility.DisplayDialog("Importer Language dans le content", msg,
-                                             dstExists ? "Importer et remplacer" : "Importer", "Annuler"))
+            if (!EditorUtility.DisplayDialog("Import Language into Content", msg,
+                                             dstExists ? "Import and Replace" : "Import", "Cancel"))
                 return;
 
             try
             {
-                EditorUtility.DisplayProgressBar("Import Language", "Suppression de l'ancienne version…", 0.15f);
+                EditorUtility.DisplayProgressBar("Import Language", "Removing the previous version…", 0.15f);
                 if (dstExists) DeleteDirectoryAndWait(dst);
 
-                EditorUtility.DisplayProgressBar("Import Language", "Copie en cours…", 0.4f);
+                EditorUtility.DisplayProgressBar("Import Language", "Copying…", 0.4f);
                 CopyDirectory(src, dst);
 
                 EditorUtility.ClearProgressBar();
-                ShowNotification(new GUIContent("Language importé"));
-                UnityEngine.Debug.Log($"[VaroniaBuild] Language importé : {src}  →  {dst}");
+                ShowNotification(new GUIContent("Language folder imported"));
+                UnityEngine.Debug.Log($"[VaroniaBuild] Language folder imported : {src}  →  {dst}");
             }
             catch (Exception e)
             {
                 EditorUtility.ClearProgressBar();
-                EditorUtility.DisplayDialog("Import impossible",
-                    "La copie a échoué :\n\n" + e.Message +
-                    "\n\nLa destination peut être partiellement écrite : vérifie-la avant de builder.", "OK");
-                UnityEngine.Debug.LogError("[VaroniaBuild] Import Language échoué : " + e);
+                EditorUtility.DisplayDialog("Import failed",
+                    "Copy failed:\n\n" + e.Message +
+                    "\n\nThe destination may contain a partial copy. Check it before building.", "OK");
+                UnityEngine.Debug.LogError("[VaroniaBuild] Language import failed: " + e);
             }
         }
 
@@ -1122,8 +1371,8 @@ namespace VaroniaBackOffice
             }
 
             throw new IOException(
-                $"Impossible de supprimer '{path}'.\nUn fichier y est peut-être ouvert, " +
-                "ou le partage réseau ne répond pas.");
+                $"Could not delete '{path}'.\nA file may be open " +
+                "or the network share may be unavailable.");
         }
 
         /// <summary>CreateDirectory tolérant aux latences réseau.</summary>
@@ -1175,7 +1424,6 @@ namespace VaroniaBackOffice
         void DrawDivider()
         {
             Rect r = GUILayoutUtility.GetRect(1, 1);
-            r.x += 20; r.width -= 40;
             EditorGUI.DrawRect(r, colDivider);
         }
 
@@ -1221,118 +1469,276 @@ namespace VaroniaBackOffice
             };
             GUILayout.Label(label, catLabelStyle);
 
-            var catTextStyle = new GUIStyle(EditorStyles.textArea)
-            {
-                fontSize = 10,
-                normal   = { textColor = colTextPrimary, background = texChangelogBg },
-                focused  = { textColor = colTextPrimary },
-                padding  = new RectOffset(6, 6, 4, 4),
-                wordWrap = true,
-            };
-            content = EditorGUILayout.TextArea(content, catTextStyle, GUILayout.MinHeight(32));
+            content = EditorGUILayout.TextArea(content, changelogStyle, GUILayout.MinHeight(32));
         }
 
         // ── Pipeline ─────────────────────────────────────────────────────────────
 
-        void StartPipeline(string gameId)
-        {
-            PipelineTimings.ResetAll();
+        static bool PipelineBusy => pipelineRunning || BuildPipeline.isBuildingPlayer;
 
-            if (!SkipBuild)
-                Build(gameId);
-            else
-                ContinuePipelineAfterBuild(gameId);
+        sealed class BuildJob
+        {
+            public string GameId, Directory, ProductName, PlayerPath, SevenZipPath, ContentRoot, ContentDirectory, ServerRoot;
+            public string Changelog, Version, LaunchSerial;
+            public bool Build, Zip, Copy, Install, KeepSameDayBuilds, Beta, Lts, HasContent;
+            public WindowsBuildShortcut[] Shortcuts;
+            public BuildTarget Target;
+            public string[] Scenes;
+
+            public string ServerVersion => Version + (Beta ? "_BETA" : Lts ? "_LTS" : "");
+            public string GameArchive => Path.Combine(Directory, VaroniaBuildArtifacts.GameArchive);
+            public string ContentArchive => Path.Combine(Directory, VaroniaBuildArtifacts.ContentArchive);
         }
 
-        void ContinuePipelineAfterBuild(string gameId)
+        void StartPipeline(string gameId, bool install = false)
         {
-            if (ZipBuild)
-                Zip(gameId);
-            else if (CopyToServer)
-                Copy(gameId);
-            else
+            BeginPipeline(this, gameId, install, null);
+        }
+
+        static async void BeginPipeline(VaroniaBuild window, string gameId, bool install, string serial)
+        {
+            if (PipelineBusy)
             {
+                UnityEngine.Debug.LogWarning("[VaroniaBuild] A Varonia operation is already in progress.");
+                return;
+            }
+
+            pipelineRunning = true;
+            string step = "Preparation";
+            bool started = false;
+            bool reloadLocked = false;
+            try
+            {
+                if (EditorApplication.isPlayingOrWillChangePlaymode)
+                    throw new InvalidOperationException("Exit Play Mode before starting Varonia Build.");
+
+                var job = CreateBuildJob(window, gameId, install, serial);
+                if (!job.Build && !job.Zip && !job.Copy) return;
+                await Task.Run(() => CheckBuildInputs(job));
+
+                if (!EditorUtility.DisplayDialog("Varonia Build", BuildSummary(job), "Start", "Cancel"))
+                    return;
+                if (EditorApplication.isPlayingOrWillChangePlaymode || BuildPipeline.isBuildingPlayer)
+                    throw new InvalidOperationException("Unity started another operation.");
+
+                EditorApplication.LockReloadAssemblies();
+                reloadLocked = true;
+                started = true;
+                PipelineTimings.ResetAll();
+                LastBuildReport = null;
+                LastBuildMessages = null;
+                if (window != null) window.savelog();
+
+                if ((job.Build || job.Zip) && SupportsWindowsShortcut(job.Target))
+                {
+                    step = "Windows Shortcuts";
+                    await Task.Run(() => VaroniaBuildShortcut.Prepare(job.Directory, job.ProductName, job.Shortcuts, !job.Build));
+                }
+
+                if (job.Build)
+                {
+                    step = "Build";
+                    var report = await BuildPlayer(job);
+                    if (LastBuildReport != report) RecordBuildReport(report);
+                    if (report.summary.result == BuildResult.Cancelled)
+                    {
+                        UnityEngine.Debug.Log("[VaroniaBuild] Build canceled.");
+                        return;
+                    }
+                    if (report.summary.result != BuildResult.Succeeded)
+                    {
+                        var errors = (LastBuildMessages ?? new List<BuildMessage>()).Where(m => m.IsError).ToList();
+                        PlayFailure();
+                        Buildwindows.CloseWindow();
+                        EditorApplication.delayCall += () => BuildErrorWindow.ShowErrors(report, errors);
+                        return;
+                    }
+                }
+
+                if (job.Install)
+                {
+                    step = "APK Installation";
+                    await InstallLastApkAuto(job.PlayerPath, job.LaunchSerial);
+                    return;
+                }
+
+                if (job.Build)
+                {
+                    step = "Metadata";
+                    Buildwindows.SetState("METADATA", "Writing the changelog and version.json…", 0f, true);
+                    await WriteBuildMetadata(job);
+                }
+
+                if (job.Zip)
+                {
+                    step = "Zip";
+                    await ZipCore(job);
+                }
+
+                if (job.Copy)
+                {
+                    step = "Server Copy";
+                    await CopyCore(job);
+                }
+
                 PlaySuccess();
                 ShowSuccessReport();
             }
-        }
-
-        // Un 'async void' n'a personne pour observer ses exceptions : une erreur arrêtait le
-        // pipeline net, sans message, fenêtre de progression figée. Le corps est isolé dans
-        // EndBuildCore et toute exception remonte ici vers OnPipelineFault.
-        public static async void EndBuild(bool success)
-        {
-            try { await EndBuildCore(success); }
-            catch (Exception e) { OnPipelineFault("EndBuild", e); }
-        }
-
-        public static async Task EndBuildCore(bool success)
-        {
-            if (_endBuildCalled) return;
-            _endBuildCalled = true;
-
-            PipelineTimings.BuildTimer.Stop();
-
-            if (!success)
+            catch (Exception e)
             {
-                _installAfterBuild = false;
-                _launchSerialAfterInstall = null;
+                OnPipelineFault(step, e);
                 PlayFailure();
                 Buildwindows.CloseWindow();
-                UnityEngine.Debug.LogError("[VaroniaBuild] ❌ Build échoué.");
-
-                if (LastBuildReport != null && LastBuildMessages != null)
+                EditorUtility.DisplayDialog("Varonia Build · " + step, e.Message, "OK");
+            }
+            finally
+            {
+                PipelineTimings.BuildTimer.Stop();
+                PipelineTimings.ZipTimer.Stop();
+                PipelineTimings.CopyTimer.Stop();
+                try
                 {
-                    var errorsOnly = LastBuildMessages.Where(m => m.IsError).ToList();
-                    EditorApplication.delayCall += () => BuildErrorWindow.ShowErrors(LastBuildReport, errorsOnly);
+                    if (started) Buildwindows.CloseWindow();
                 }
-                return;
+                finally
+                {
+                    pipelineRunning = false;
+                    if (reloadLocked) EditorApplication.UnlockReloadAssemblies();
+                }
             }
+        }
 
-            // ── Build & Install : on saute le pipeline zip/copy, on installe juste l'APK ──
-            if (_installAfterBuild)
+        static BuildJob CreateBuildJob(VaroniaBuild window, string gameId, bool install, string serial)
+        {
+            if (string.IsNullOrWhiteSpace(gameId))
+                gameId = File.ReadAllText(Path.Combine(Application.streamingAssetsPath, "GameID.txt"));
+            gameId = gameId.Trim();
+            if (!int.TryParse(gameId, NumberStyles.None, CultureInfo.InvariantCulture, out _))
+                throw new InvalidDataException("GameID.txt must contain a numeric ID.");
+
+            string output = DefaultBuildDirectory;
+            if (string.IsNullOrWhiteSpace(output))
+                throw new InvalidOperationException("Choose a build folder in Advanced Options.");
+
+            var activeTarget = EditorUserBuildSettings.activeBuildTarget;
+            var target = activeTarget == BuildTarget.Android ? BuildTarget.Android : BuildTarget.StandaloneWindows64;
+            if (install && target != BuildTarget.Android)
+                throw new InvalidOperationException("Select the Android target before using Build & Install or Build & Run.");
+
+            string product = Application.productName;
+            string directory = Path.GetFullPath(output);
+            var job = new BuildJob
             {
-                _installAfterBuild = false;
-                Buildwindows.CloseWindow();
-                InstallLastApkAuto();
-                return;
-            }
+                GameId = gameId,
+                Directory = directory,
+                ProductName = product,
+                PlayerPath = Path.Combine(directory, product + (target == BuildTarget.Android ? ".apk" : ".exe")),
+                Target = target,
+                Build = install || window.BuildEnabled,
+                Zip = !install && window.ZipBuild,
+                Copy = !install && window.CopyToServer,
+                Install = install,
+                LaunchSerial = serial,
+                KeepSameDayBuilds = window != null && window.DontOverwriteSameDay,
+                Beta = window != null && window.BetaVersion,
+                Lts = window != null && window.LTS,
+                Version = DateTime.Now.ToString("yyyy.M.d", CultureInfo.InvariantCulture),
+                Changelog = window != null ? window.BuildChangelogText(gameId) : "",
+                Shortcuts = window != null && window.createWindowsShortcut && SupportsWindowsShortcut(target)
+                    ? window.windowsShortcuts.ToArray() : Array.Empty<WindowsBuildShortcut>(),
+                SevenZipPath = EditorPrefs.GetString("VBO_7ZipPath"),
+                ContentRoot = EditorPrefs.GetString("VBO_ContentSourcePath"),
+                ServerRoot = EditorPrefs.GetString("VBO_BuildServerPath")
+            };
 
-            // Si l'utilisateur a build via le menu Unity standard (et pas Varonia/Build Menu),
-            // VaroniaBuild_ n'est pas instancie -> on skip tout le pipeline post-build Varonia.
-            if (VaroniaBuild_ == null)
+            var configuredScenes = EditorBuildSettings.scenes;
+            job.Scenes = GetBuildScenes(configuredScenes);
+            if (job.Build)
             {
-                UnityEngine.Debug.Log("[VaroniaBuild] Build via menu Unity standard (pas Varonia/Build Menu). Pipeline post-build Varonia (version.json / zip / copy server) skippe.");
-                return;
+                if (configuredScenes.Any(scene => !scene.enabled && IsBootstrapScene(scene.path)) &&
+                    !job.Scenes.Any(IsBootstrapScene))
+                    throw new InvalidOperationException("00_Bootstrap is disabled in the build scene list.");
+
+                if (job.Scenes.Length == 0)
+                    throw new InvalidOperationException("No scenes are enabled in the build settings.");
+                foreach (string scene in job.Scenes)
+                {
+                    if (AssetDatabase.LoadAssetAtPath<SceneAsset>(scene) == null)
+                        throw new FileNotFoundException("Build scene not found: " + scene, scene);
+                }
             }
 
-            // IMPORTANT: on attend Version() (delete des folders Backup/Burst + ecriture version.json)
-            // AVANT de lancer le Zip, sinon race condition -> zip contient les folders et pas le version.json.
+            return job;
+        }
+
+        internal static string[] GetBuildScenes(EditorBuildSettingsScene[] settings)
+        {
+            return settings.Where(scene => scene.enabled)
+                .OrderBy(scene => IsBootstrapScene(scene.path) ? 0 : 1)
+                .Select(scene => scene.path)
+                .ToArray();
+        }
+
+        static bool IsBootstrapScene(string path) =>
+            string.Equals(Path.GetFileName(path), "00_Bootstrap.unity", StringComparison.OrdinalIgnoreCase);
+
+        static void CheckBuildInputs(BuildJob job)
+        {
+            if ((job.Build || job.Zip) && VaroniaBuildShortcut.GetValidationError(job.Shortcuts) is string shortcutError)
+                throw new InvalidOperationException(shortcutError);
+
+            if (job.Build && job.Copy && !job.Zip)
+                throw new InvalidOperationException("Enable Zip to publish this new build. Copy to Server alone republishes the existing Game.zip.");
+
+            if (job.Zip)
+            {
+                job.SevenZipPath = VaroniaBuildArtifacts.ResolveSevenZip(job.SevenZipPath);
+                if (!job.Build && !File.Exists(job.PlayerPath))
+                    throw new FileNotFoundException("Existing build not found: " + job.PlayerPath, job.PlayerPath);
+            }
+
+            if ((job.Zip || job.Copy) && !string.IsNullOrWhiteSpace(job.ContentRoot))
+            {
+                job.ContentDirectory = Path.Combine(Path.GetFullPath(job.ContentRoot), job.ProductName);
+                if (job.Zip && !Directory.Exists(Path.GetDirectoryName(job.ContentDirectory)))
+                    throw new DirectoryNotFoundException("Content folder unavailable: " + job.ContentRoot);
+                job.HasContent = job.Zip && Directory.Exists(job.ContentDirectory);
+            }
+
+            if (!job.Copy) return;
+            if (string.IsNullOrWhiteSpace(job.ServerRoot))
+                throw new InvalidOperationException("Configure the server folder before copying.");
+            job.ServerRoot = Path.GetFullPath(job.ServerRoot);
+            if (!Directory.Exists(job.ServerRoot))
+                throw new DirectoryNotFoundException("Server folder unavailable: " + job.ServerRoot);
+            if (!job.Zip)
+                VaroniaBuildArtifacts.ValidateGameArchive(job.GameArchive, job.GameId);
+        }
+
+        static string BuildSummary(BuildJob job)
+        {
+            var steps = new List<string>();
+            if (job.Build) steps.Add("Build");
+            if (job.Zip) steps.Add("Zip");
+            if (job.Copy) steps.Add("Copy to Server");
+            if (job.Install) steps.Add(string.IsNullOrEmpty(job.LaunchSerial) ? "Install APK" : "Install & Run");
+            string firstScene = job.Build ? "\nStartup scene: " + Path.GetFileNameWithoutExtension(job.Scenes[0]) : "";
+            string server = job.Copy ? "\nServer destination: " + Path.Combine(job.ServerRoot, job.GameId, job.ServerVersion) : "";
+            return $"Steps: {string.Join(" → ", steps)}\nTarget: {job.Target}\nFolder: {job.Directory}{firstScene}{server}";
+        }
+
+        internal static void RecordBuildReport(BuildReport report)
+        {
+            LastBuildReport = report;
+            LastBuildMessages = null;
             try
             {
-                string gid;
-                using (var sr = new StreamReader(Application.streamingAssetsPath + "/GameID.txt"))
-                    gid = sr.ReadToEnd();
-                await VaroniaBuild_.Version(gid);
+                LastBuildMessages = BuildReportExtractor.Extract(report);
+                BuildReportExtractor.LogToConsole(report, LastBuildMessages);
             }
             catch (Exception e)
             {
-                UnityEngine.Debug.LogError($"[VaroniaBuild] Erreur Version() : {e.Message}");
-            }
-
-            Buildwindows.CloseWindow();
-
-            try
-            {
-                string gid;
-                using (var sr = new StreamReader(Application.streamingAssetsPath + "/GameID.txt"))
-                    gid = sr.ReadToEnd();
-                VaroniaBuild_.ContinuePipelineAfterBuild(gid);
-            }
-            catch (Exception e)
-            {
-                UnityEngine.Debug.LogError($"[VaroniaBuild] Erreur pipeline post-build : {e.Message}");
-                PlayFailure();
+                UnityEngine.Debug.LogWarning("[VaroniaBuild] Could not extract the report: " + e.Message);
             }
         }
 
@@ -1345,69 +1751,58 @@ namespace VaroniaBackOffice
         static void PlayFailure() => VaroniaBuildSounds.Play(success: false);
         static void PlayStep()    => VaroniaBuildSounds.PlayStep();
 
-        async Task Version(string GameId)
+        static async Task WriteBuildMetadata(BuildJob job)
         {
-            await Task.Delay(1500);
-
-            string buildPath = EditorPrefs.GetString("VBO_BuildPath") + "/" + Application.productName;
-            string backup    = buildPath + "/" + Application.productName + "_BackUpThisFolder_ButDontShipItWithYourGame";
-            string burst     = buildPath + "/" + Application.productName + "_BurstDebugInformation_DoNotShip";
-
-            // Suppression avec retry — les dossiers peuvent être verrouillés
-            // quelques secondes après le build (IL2CPP, Burst, antivirus, etc.)
-            await TryDeleteDirectoryAsync(backup, maxRetries: 5, delayMs: 2000);
-            await TryDeleteDirectoryAsync(burst,  maxRetries: 5, delayMs: 2000);
-
-            // Changelog formaté avec catégories
-            string changelogFile = buildPath + "/Changelog.txt";
-            if (File.Exists(changelogFile)) File.Delete(changelogFile);
-            using (var sw = new StreamWriter(changelogFile, true))
-                sw.Write(BuildChangelogText(GameId));
-
             var versionData = new
             {
-                AppValue = int.Parse(GameId),
-                Version  = DateTime.Now.ToString("yyyy.M.d"),
-                IsBeta   = BetaVersion,
-                IsLTS    = LTS,
+                AppValue = int.Parse(job.GameId, CultureInfo.InvariantCulture),
+                Version = job.Version,
+                IsBeta = job.Beta,
+                IsLTS = job.Lts,
             };
+            string json = JsonConvert.SerializeObject(versionData, Formatting.Indented);
 
-            using (var sw = new StreamWriter(buildPath + "/version.json"))
-                sw.Write(JsonConvert.SerializeObject(versionData, Formatting.Indented));
+            await Task.WhenAll(
+                RemoveGeneratedFolder(Path.Combine(job.Directory, job.ProductName + "_BackUpThisFolder_ButDontShipItWithYourGame")),
+                RemoveGeneratedFolder(Path.Combine(job.Directory, job.ProductName + "_BurstDebugInformation_DoNotShip")));
+
+            await Task.Run(() =>
+            {
+                string staging = CreatePackagingDirectory(job.Directory);
+                try
+                {
+                    string changelog = Path.Combine(staging, "Changelog.txt");
+                    string version = Path.Combine(staging, "version.json");
+                    File.WriteAllText(changelog, job.Changelog);
+                    File.WriteAllText(version, json);
+                    VaroniaBuildArtifacts.ReplaceFile(changelog, Path.Combine(job.Directory, "Changelog.txt"));
+                    VaroniaBuildArtifacts.ReplaceFile(version, Path.Combine(job.Directory, "version.json"));
+                }
+                finally
+                {
+                    VaroniaBuildArtifacts.CleanStaging(staging);
+                }
+            });
         }
 
-        /// <summary>
-        /// Tente de supprimer un dossier avec retry.
-        /// Les dossiers de build (Burst, Backup) peuvent rester verrouillés
-        /// pendant quelques secondes après la fin du build.
-        /// </summary>
-        static async Task TryDeleteDirectoryAsync(string path, int maxRetries = 5, int delayMs = 2000)
+        static async Task RemoveGeneratedFolder(string path)
         {
-            if (!Directory.Exists(path)) return;
-
-            for (int attempt = 1; attempt <= maxRetries; attempt++)
+            for (int attempt = 1; attempt <= 5; attempt++)
             {
                 try
                 {
-                    Directory.Delete(path, true);
-                    return; // succès
+                    await Task.Run(() =>
+                    {
+                        if (Directory.Exists(path)) Directory.Delete(path, true);
+                    });
+                    return;
                 }
-                catch (Exception e)
+                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
                 {
-                    if (attempt < maxRetries)
-                    {
-                        UnityEngine.Debug.LogWarning(
-                            $"[VaroniaBuild] Impossible de supprimer \"{Path.GetFileName(path)}\" " +
-                            $"(tentative {attempt}/{maxRetries}), retry dans {delayMs / 1000}s… ({e.Message})");
-                        await Task.Delay(delayMs);
-                    }
+                    if (attempt == 5)
+                        UnityEngine.Debug.LogWarning("[VaroniaBuild] Diagnostic folder retained: " + e.Message);
                     else
-                    {
-                        // Dernier essai raté — on log mais on ne bloque pas le pipeline
-                        UnityEngine.Debug.LogWarning(
-                            $"[VaroniaBuild] ⚠️ Suppression de \"{Path.GetFileName(path)}\" échouée " +
-                            $"après {maxRetries} tentatives. Ignoré. ({e.Message})");
-                    }
+                        await Task.Delay(2000);
                 }
             }
         }
@@ -1478,186 +1873,130 @@ namespace VaroniaBackOffice
                        .ToArray();
         }
 
-        // Un 'async void' n'a personne pour observer ses exceptions : une erreur arrêtait le
-        // pipeline net, sans message, fenêtre de progression figée. Le corps est isolé dans
-        // CopyCore et toute exception remonte ici vers OnPipelineFault.
-        async void Copy(string GameId)
-        {
-            try { await CopyCore(GameId); }
-            catch (Exception e) { OnPipelineFault("Copy", e); }
-        }
-
-        async Task CopyCore(string GameId)
+        static async Task CopyCore(BuildJob job)
         {
             PipelineTimings.CopyTimer.Restart();
-
-            string serverPath = EditorPrefs.GetString("VBO_BuildServerPath");
-            string contentSrc = EditorPrefs.GetString("VBO_ContentSourcePath");
-            string buildPath_ = EditorPrefs.GetString("VBO_BuildPath");
-            string contentZip = contentSrc + "/" + Application.productName + "/Content.zip";
-            string gameZip    = buildPath_ + "/" + Application.productName + "/Game.zip";
-            bool   hasContent = File.Exists(contentZip);
-
-            if (!File.Exists(gameZip))
-            {
-                PipelineTimings.CopyTimer.Stop();
-                UnityEngine.Debug.LogError($"[VaroniaBuild] ❌ Game.zip introuvable : {gameZip}");
-                PlayFailure();
-                return;
-            }
-
-            // Construction du nom de dossier destination
-            string baseName = DateTime.Now.ToString("yyyy.M.d");
-            string suffix   = "";
-            if (BetaVersion) suffix = "_BETA";
-            else if (LTS)    suffix = "_LTS";
-
-            string folderName = baseName + suffix;
-
-            // Option : si activee, ne pas ecraser un dossier de meme jour, incrementer .1, .2, .3...
-            if (DontOverwriteSameDay)
-            {
-                string parentDir = serverPath + "/" + GameId;
-                int n = 1;
-                while (Directory.Exists(parentDir + "/" + folderName))
-                {
-                    folderName = baseName + "." + n + suffix;
-                    n++;
-                }
-            }
-
-            string dest = serverPath + "/" + GameId + "/" + folderName;
-
-            Buildwindows.SetState("COPIE SERVEUR", "Création du dossier de destination...", 0f);
+            Buildwindows.SetState("SERVER COPY", "Copying archives…", 0f, true);
             Buildwindows.ShowWindow();
-            Directory.CreateDirectory(dest);
-
-            if (hasContent)
+            string destination = await Task.Run(() =>
             {
-                Buildwindows.SetState("COPIE SERVEUR", "Copie de Content.zip...", 0.10f);
-                await Task.Run(() => File.Copy(contentZip, dest + "/Content.zip", true));
-            }
+                string contentArchive = null;
+                if (job.Zip ? job.HasContent : File.Exists(job.ContentArchive))
+                    contentArchive = job.ContentArchive;
+                else if (!job.Zip && job.ContentDirectory != null)
+                {
+                    string legacyContent = Path.Combine(job.ContentDirectory, VaroniaBuildArtifacts.ContentArchive);
+                    if (File.Exists(legacyContent)) contentArchive = legacyContent;
+                }
 
-            Buildwindows.SetState("COPIE SERVEUR", "Copie de Game.zip...", hasContent ? 0.55f : 0.10f);
-            await Task.Run(() => File.Copy(gameZip, dest + "/Game.zip", true));
-
-            if (hasContent)
-            {
-                Buildwindows.SetState("COPIE SERVEUR", "Nettoyage...", 0.95f);
-                File.Delete(contentZip);
-            }
-
-            Buildwindows.SetState("COPIE SERVEUR", "Copie terminée ✓", 1f);
+                return VaroniaBuildArtifacts.Publish(job.ServerRoot, job.GameId, job.ServerVersion,
+                    job.KeepSameDayBuilds, job.GameArchive, contentArchive);
+            });
 
             PipelineTimings.CopyTimer.Stop();
-            PlaySuccess();
-
-            await Task.Delay(700);
-            Buildwindows.CloseWindow();
-
-            ShowSuccessReport();
+            NetworkPathProbe.Invalidate();
+            UnityEngine.Debug.Log("[VaroniaBuild] Published: " + destination);
         }
 
-        // Un 'async void' n'a personne pour observer ses exceptions : une erreur arrêtait le
-        // pipeline net, sans message, fenêtre de progression figée. Le corps est isolé dans
-        // ZipCore et toute exception remonte ici vers OnPipelineFault.
-        async void Zip(string GameId)
+        static string CreatePackagingDirectory(string directory)
         {
-            try { await ZipCore(GameId); }
-            catch (Exception e) { OnPipelineFault("Zip", e); }
+            string path = Path.Combine(directory, VaroniaBuildArtifacts.PackagingFolder, Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(path);
+            return path;
         }
 
-        async Task ZipCore(string GameId)
+        static async Task ZipCore(BuildJob job)
         {
             PipelineTimings.ZipTimer.Restart();
-
-            string sevenZip    = EditorPrefs.GetString("VBO_7ZipPath") + "/7z.exe";
-            string buildPath   = EditorPrefs.GetString("VBO_BuildPath") + "/" + Application.productName;
-            string contentPath = EditorPrefs.GetString("VBO_ContentSourcePath") + "/" + Application.productName;
-            string gameZip     = buildPath   + "/Game.zip";
-            string contentZip  = contentPath + "/Content.zip";
-            bool   hasContent  = Directory.Exists(contentPath);
-
-            Buildwindows.SetState("PACKAGING", "Nettoyage des archives précédentes...", 0f);
+            Buildwindows.SetState("PACKAGING", "Preparing temporary archives…", 0f, true);
             Buildwindows.ShowWindow();
 
-            if (File.Exists(gameZip))    { File.Delete(gameZip);    await Task.Delay(300); }
-            if (File.Exists(contentZip)) { File.Delete(contentZip); await Task.Delay(200); }
-
-            if (hasContent)
+            string staging = await Task.Run(() => CreatePackagingDirectory(job.Directory));
+            bool preserveStaging = false;
+            try
             {
-                await RunZip(sevenZip,
-                    $@"a -tZIP -bsp1 ""{contentZip}"" ""{contentPath}/*"" -r",
-                    from: 0.03f, to: 0.48f,
-                    label: "Compression du content  ·  Content.zip");
+                if (job.HasContent)
+                {
+                    string content = Path.Combine(staging, VaroniaBuildArtifacts.ContentArchive);
+                    await RunZip(job.SevenZipPath, job.ContentDirectory,
+                        $"a -tzip -bsp1 -bso0 \"{content}\" * -x!\"{VaroniaBuildArtifacts.ContentArchive}\"",
+                        0f, 0.47f, "Compressing Content.zip…");
+                }
+
+                string game = Path.Combine(staging, VaroniaBuildArtifacts.GameArchive);
+                string exclusions = $"-x!\"{VaroniaBuildArtifacts.GameArchive}\" -x!\"{VaroniaBuildArtifacts.ContentArchive}\" " +
+                    $"-x!\"{VaroniaBuildArtifacts.PackagingFolder}\" " +
+                    $"-x!\"{job.ProductName}_BackUpThisFolder_ButDontShipItWithYourGame\" " +
+                    $"-x!\"{job.ProductName}_BurstDebugInformation_DoNotShip\"";
+                await RunZip(job.SevenZipPath, job.Directory, $"a -tzip -bsp1 -bso0 \"{game}\" * {exclusions}",
+                    job.HasContent ? 0.47f : 0f, 0.9f, "Compressing Game.zip…");
+                await RunZip(job.SevenZipPath, job.Directory, $"t -bso0 \"{game}\"",
+                    0.9f, 0.97f, "Verifying Game.zip…");
+
+                if (job.Copy)
+                    await Task.Run(() => VaroniaBuildArtifacts.ValidateGameArchive(game, job.GameId));
+
+                preserveStaging = true;
+                await Task.Run(() => VaroniaBuildArtifacts.InstallArchives(staging, job.Directory, job.HasContent));
+                preserveStaging = false;
+                PlayStep();
             }
-
-            await Task.Delay(500);
-
-            await RunZip(sevenZip,
-                $@"a -tZIP -bsp1 ""{gameZip}"" ""{buildPath}/*"" -r",
-                from: hasContent ? 0.50f : 0.03f, to: 0.97f,
-                label: "Compression du jeu  ·  Game.zip");
-
-            Buildwindows.SetState("PACKAGING", "Packaging terminé ✓", 1f);
-
-            PipelineTimings.ZipTimer.Stop();
-            PlayStep();
-
-            await Task.Delay(700);
-            Buildwindows.CloseWindow();
-            await Task.Delay(400);
-
-            if (CopyToServer)
-                Copy(GameId);
-            else
+            finally
             {
-                PlaySuccess();
-                ShowSuccessReport();
+                if (preserveStaging)
+                    UnityEngine.Debug.LogWarning("[VaroniaBuild] Temporary archives available for recovery: " + staging);
+                else
+                    await Task.Run(() => VaroniaBuildArtifacts.CleanStaging(staging));
+
+                PipelineTimings.ZipTimer.Stop();
             }
         }
 
-        static async Task RunZip(string exe, string args, float from, float to, string label)
+        static async Task RunZip(string exe, string folder, string args, float from, float to, string label)
         {
             Buildwindows.SetState("PACKAGING", label, from);
-
-            var psi = new ProcessStartInfo
+            var start = new ProcessStartInfo
             {
-                FileName               = exe,
-                Arguments              = args,
+                FileName = exe,
+                WorkingDirectory = folder,
+                Arguments = args,
                 RedirectStandardOutput = true,
-                UseShellExecute        = false,
-                CreateNoWindow         = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
             };
 
-            Process proc;
-            try   { proc = Process.Start(psi); }
-            catch { Buildwindows.SetState("PACKAGING", "❌ 7-Zip introuvable", from); return; }
-            if (proc == null) return;
-
-            var readThread = new System.Threading.Thread(() =>
+            using (var process = Process.Start(start))
             {
-                try
-                {
-                    var reader = proc.StandardOutput;
-                    var token  = new System.Text.StringBuilder(32);
-                    int ch;
-                    while ((ch = reader.Read()) != -1)
-                    {
-                        if (ch == '\r' || ch == '\n') { ParseToken(token.ToString(), from, to); token.Clear(); }
-                        else token.Append((char)ch);
-                    }
-                    if (token.Length > 0) ParseToken(token.ToString(), from, to);
-                }
-                catch { }
-            });
-            readThread.IsBackground = true;
-            readThread.Start();
+                if (process == null) throw new IOException("Could not start 7-Zip.");
+                Task progress = Task.Run(() => ReadZipProgress(process.StandardOutput, from, to));
+                Task<string> errors = process.StandardError.ReadToEndAsync();
+                while (!process.HasExited) await Task.Delay(100);
+                await progress;
+                string error = (await errors).Trim();
+                if (process.ExitCode != 0)
+                    throw new IOException($"{label} 7-Zip returned exit code {process.ExitCode}. {error}");
+            }
 
-            while (!proc.HasExited) await Task.Delay(100);
-
-            readThread.Join(1000);
             Buildwindows.Progress = to;
+        }
+
+        static void ReadZipProgress(StreamReader reader, float from, float to)
+        {
+            var token = new System.Text.StringBuilder(32);
+            int character;
+            while ((character = reader.Read()) != -1)
+            {
+                if (character == '\r' || character == '\n' || character == '\b')
+                {
+                    ParseToken(token.ToString(), from, to);
+                    token.Clear();
+                }
+                else if (token.Length < 512)
+                    token.Append((char)character);
+            }
+
+            if (token.Length > 0) ParseToken(token.ToString(), from, to);
         }
 
         static void ParseToken(string raw, float from, float to)
@@ -1677,19 +2016,23 @@ namespace VaroniaBackOffice
         /// sur le device cible puis lance l'app. Sans zip / copie serveur / changelog.</summary>
         public static void BuildAndRun(string serial)
         {
-            _installAfterBuild = true;
-            _launchSerialAfterInstall = serial;
-            Build(null);
+            BeginPipeline(null, null, true, serial);
         }
 
         /// <summary>Install seul du dernier APK buildé sur un device précis (Device Monitor),
         /// sans build ni lancement. Réapplique le droit storage après l'install.</summary>
         public static void InstallOnDevice(string serial)
         {
+            if (PipelineBusy)
+            {
+                UnityEngine.Debug.LogWarning("[VaroniaBuild] A Varonia operation is already in progress.");
+                return;
+            }
+
             string apk = ApkPath();
             if (!File.Exists(apk))
             {
-                EditorUtility.DisplayDialog("Install APK", "APK introuvable :\n" + apk + "\n\nLance d'abord un build Android.", "OK");
+                EditorUtility.DisplayDialog("Install APK", "APK not found:\n" + apk + "\n\nBuild for Android first.", "OK");
                 return;
             }
 
@@ -1697,76 +2040,51 @@ namespace VaroniaBackOffice
             if (devices == null || devices.Count == 0)
             {
                 EditorUtility.DisplayDialog("Install APK",
-                    devices == null ? ("Erreur adb : " + err) : "Aucun device ADB connecté.", "OK");
+                    devices == null ? ("ADB error: " + err) : "No ADB devices connected.", "OK");
                 return;
             }
 
             var target = devices.Where(d => d.serial == serial).ToList();
             if (target.Count == 0)
             {
-                EditorUtility.DisplayDialog("Install APK", $"Device {serial} introuvable (déconnecté ?).", "OK");
+                EditorUtility.DisplayDialog("Install APK", $"Device {serial} is unavailable. Check its connection.", "OK");
                 return;
             }
 
             InstallApkOnDevices(apk, target);
         }
 
-        static void Build(string GameId)
+        static Task<BuildReport> BuildPlayer(BuildJob job)
         {
-            _endBuildCalled = false;
+            var result = new TaskCompletionSource<BuildReport>(TaskCreationOptions.RunContinuationsAsynchronously);
             PipelineTimings.BuildTimer.Restart();
-
-            Buildwindows.SetState("BUILD", "Compilation du projet en cours...", 0f, indeterminate: true);
+            Buildwindows.SetState("BUILD", "Starting the Unity build…", 0f, indeterminate: true);
             Buildwindows.ShowWindow(large: true);
             EditorUtility.ClearProgressBar();
 
             EditorApplication.delayCall += () =>
             {
-                var levels = new List<string>();
-                for (int i = 0; i < EditorBuildSettings.scenes.Length; i++)
-                    if (EditorBuildSettings.scenes[i].enabled)
-                        levels.Add(SceneUtility.GetScenePathByBuildIndex(i));
-
-                // Detection auto de la plateforme cible : Android -> .apk, sinon -> .exe Windows
-                var activeTarget = EditorUserBuildSettings.activeBuildTarget;
-                bool isAndroid = activeTarget == BuildTarget.Android;
-                string outputExt = isAndroid ? ".apk" : ".exe";
-                BuildTarget targetForBuild = isAndroid ? BuildTarget.Android : BuildTarget.StandaloneWindows64;
-
-                // la barre de progression d'Unity doit rester visible pendant le build (voir YieldToUnityProgress)
-                Buildwindows.YieldToUnityProgress();
-                BuildReport report;
                 try
                 {
-                    report = BuildPipeline.BuildPlayer(
-                        levels.ToArray(),
-                        EditorPrefs.GetString("VBO_BuildPath") + "/" + Application.productName + "/" + Application.productName + outputExt,
-                        targetForBuild,
-                        BuildOptions.None
-                    );
+                    if (EditorApplication.isPlayingOrWillChangePlaymode || BuildPipeline.isBuildingPlayer)
+                        throw new InvalidOperationException("Unity started another operation.");
+
+                    Directory.CreateDirectory(job.Directory);
+                    Buildwindows.YieldToUnityProgress();
+                    result.SetResult(BuildPipeline.BuildPlayer(job.Scenes, job.PlayerPath, job.Target, BuildOptions.None));
+                }
+                catch (Exception e)
+                {
+                    result.SetException(e);
                 }
                 finally
                 {
+                    PipelineTimings.BuildTimer.Stop();
                     Buildwindows.EndYieldToUnityProgress();
                 }
-
-                if (report.summary.result == BuildResult.Failed && !_endBuildCalled)
-                {
-                    PipelineTimings.BuildTimer.Stop();
-                    try
-                    {
-                        var messages = BuildReportExtractor.Extract(report);
-                        BuildReportExtractor.LogToConsole(report, messages);
-                        LastBuildMessages = messages;
-                        LastBuildReport   = report;
-                    }
-                    catch (Exception e)
-                    {
-                        UnityEngine.Debug.LogError($"[VaroniaBuild] Erreur extraction rapport : {e.Message}");
-                    }
-                    EndBuild(false);
-                }
             };
+
+            return result.Task;
         }
 
         // ─── ADB install (Android) ─────────────────────────────────────────────────
@@ -1777,8 +2095,11 @@ namespace VaroniaBackOffice
             public override string ToString() => string.IsNullOrEmpty(model) ? serial : $"{serial} ({model})";
         }
 
-        static string ApkPath() =>
-            EditorPrefs.GetString("VBO_BuildPath") + "/" + Application.productName + "/" + Application.productName + ".apk";
+        internal static string ApkPath()
+        {
+            string directory = DefaultBuildDirectory;
+            return string.IsNullOrEmpty(directory) ? "" : Path.Combine(directory, Application.productName + ".apk");
+        }
 
         // Bouton "Install" : choix du device si plusieurs.
         void InstallLastApk()
@@ -1786,13 +2107,13 @@ namespace VaroniaBackOffice
             string apk = ApkPath();
             if (!File.Exists(apk))
             {
-                EditorUtility.DisplayDialog("Install APK", "APK introuvable :\n" + apk + "\n\nLance d'abord un build Android.", "OK");
+                EditorUtility.DisplayDialog("Install APK", "APK not found:\n" + apk + "\n\nBuild for Android first.", "OK");
                 return;
             }
 
             var devices = AdbListDevices(out string err);
-            if (devices == null) { EditorUtility.DisplayDialog("Install APK", "Erreur adb :\n" + err + "\n\n(adb doit être dans le PATH)", "OK"); return; }
-            if (devices.Count == 0) { EditorUtility.DisplayDialog("Install APK", "Aucun device ADB connecté.", "OK"); return; }
+            if (devices == null) { EditorUtility.DisplayDialog("Install APK", "ADB error:\n" + err + "\n\n(adb must be on PATH)", "OK"); return; }
+            if (devices.Count == 0) { EditorUtility.DisplayDialog("Install APK", "No ADB devices connected.", "OK"); return; }
             if (devices.Count == 1) { InstallApkOnDevices(apk, devices); return; }
 
             var menu = new GenericMenu();
@@ -1802,17 +2123,16 @@ namespace VaroniaBackOffice
                 menu.AddItem(new GUIContent(d.ToString()), false, () => InstallApkOnDevices(apk, single));
             }
             menu.AddSeparator("");
-            menu.AddItem(new GUIContent("→ Tous les devices"), false, () => InstallApkOnDevices(apk, devices));
+            menu.AddItem(new GUIContent("→ All devices"), false, () => InstallApkOnDevices(apk, devices));
             menu.ShowAsContext();
         }
 
         // Après "Build & Install" : installe sur tous les devices connectés (auto).
-        static void InstallLastApkAuto()
+        static async Task InstallLastApkAuto(string apk, string launchSerial)
         {
-            string apk = ApkPath();
             if (!File.Exists(apk))
             {
-                EditorUtility.DisplayDialog("Install APK", "APK introuvable après le build :\n" + apk, "OK");
+                EditorUtility.DisplayDialog("Install APK", "APK not found after the build:\n" + apk, "OK");
                 PlayFailure();
                 return;
             }
@@ -1820,21 +2140,20 @@ namespace VaroniaBackOffice
             var devices = AdbListDevices(out string err);
             if (devices == null || devices.Count == 0)
             {
-                _launchSerialAfterInstall = null;
                 EditorUtility.DisplayDialog("Install APK",
-                    devices == null ? ("Erreur adb : " + err) : "Build OK, mais aucun device ADB connecté → APK non installé.", "OK");
+                    devices == null ? ("ADB error: " + err) : "The build succeeded. Connect an ADB device to install the APK.", "OK");
                 return;
             }
 
             // Build & Run : on cible uniquement le device demandé par le Device Monitor
-            if (!string.IsNullOrEmpty(_launchSerialAfterInstall))
+            if (!string.IsNullOrEmpty(launchSerial))
             {
-                var target = devices.Where(d => d.serial == _launchSerialAfterInstall).ToList();
-                if (target.Count > 0) devices = target;
-                else _launchSerialAfterInstall = null; // device parti entre temps -> install classique
+                devices = devices.Where(d => d.serial == launchSerial).ToList();
+                if (devices.Count == 0)
+                    throw new InvalidOperationException("The selected headset has disconnected: " + launchSerial);
             }
 
-            InstallApkOnDevices(apk, devices);
+            await InstallApkOnDevicesCore(apk, devices, launchSerial);
         }
 
         // Un 'async void' n'a personne pour observer ses exceptions : une erreur arrêtait le
@@ -1842,13 +2161,16 @@ namespace VaroniaBackOffice
         // InstallApkOnDevicesCore et toute exception remonte ici vers OnPipelineFault.
         static async void InstallApkOnDevices(string apk, List<AdbDevice> targets)
         {
-            try { await InstallApkOnDevicesCore(apk, targets); }
+            if (PipelineBusy) return;
+            pipelineRunning = true;
+            try { await InstallApkOnDevicesCore(apk, targets, null); }
             catch (Exception e) { OnPipelineFault("InstallApkOnDevices", e); }
+            finally { pipelineRunning = false; }
         }
 
-        static async Task InstallApkOnDevicesCore(string apk, List<AdbDevice> targets)
+        static async Task InstallApkOnDevicesCore(string apk, List<AdbDevice> targets, string launchSerial)
         {
-            Buildwindows.SetState("INSTALL", "Installation de l'APK…", 0f, indeterminate: true);
+            Buildwindows.SetState("INSTALL", "Installing the APK…", 0f, indeterminate: true);
             Buildwindows.ShowWindow();
 
             // Capture sur le thread principal (interdit dans un Task.Run)
@@ -1858,7 +2180,7 @@ namespace VaroniaBackOffice
             var sb = new System.Text.StringBuilder();
             foreach (var d in targets)
             {
-                Buildwindows.SetState("INSTALL", $"Installation sur {(string.IsNullOrEmpty(d.model) ? d.serial : d.model)}…", 0f, indeterminate: true);
+                Buildwindows.SetState("INSTALL", $"Installing on {(string.IsNullOrEmpty(d.model) ? d.serial : d.model)}…", 0f, indeterminate: true);
                 var res = await Task.Run(() => AdbRun(d.serial, $"install -r \"{apk}\""));
                 bool success = res.code == 0 && (res.outp.Contains("Success") || res.err.Contains("Success"));
                 if (success)
@@ -1878,14 +2200,12 @@ namespace VaroniaBackOffice
             }
 
             // Build & Run : droits storage (perdus à chaque réinstall) puis lancement de l'app
-            string launchSerial = _launchSerialAfterInstall;
-            _launchSerialAfterInstall = null;
             if (fail == 0 && !string.IsNullOrEmpty(launchSerial))
             {
                 string pkg = Application.identifier;
-                Buildwindows.SetState("RUN", "Lancement de l'app…", 0f, indeterminate: true);
+                Buildwindows.SetState("RUN", "Launching the app…", 0f, indeterminate: true);
                 await Task.Run(() => AdbRun(launchSerial, $"shell monkey -p {pkg} 1"));
-                UnityEngine.Debug.Log($"[VaroniaBuild] Build & Run : {pkg} lancé sur {launchSerial}");
+                UnityEngine.Debug.Log($"[VaroniaBuild] Build & Run : Launched {pkg} on {launchSerial}");
                 Buildwindows.CloseWindow();
                 PlaySuccess();
                 return; // pas de dialog bloquant : l'app tourne deja dans le casque
@@ -1893,7 +2213,7 @@ namespace VaroniaBackOffice
 
             Buildwindows.CloseWindow();
             if (fail == 0) PlaySuccess(); else PlayFailure();
-            EditorUtility.DisplayDialog("Install APK", $"{ok} OK / {fail} échec(s)\n\n{sb}", "OK");
+            EditorUtility.DisplayDialog("Install APK", $"{ok} OK / {fail} failure(s)\n\n{sb}", "OK");
         }
 
         static List<AdbDevice> AdbListDevices(out string err)
@@ -1930,7 +2250,7 @@ namespace VaroniaBackOffice
                 };
                 using (var p = Process.Start(psi))
                 {
-                    if (p == null) return (-1, "", "Process.Start a renvoyé null");
+                    if (p == null) return (-1, "", "Process.Start returned null");
                     // DEADLOCK DE TAMPON DE PIPE ÉVITÉ : lire ReadToEnd stdout puis stderr
                     // séquentiellement bloque si adb remplit le tampon stderr (~4 Ko) avant de
                     // fermer stdout — chacun attend l'autre et le WaitForExit ne se déclenche jamais.
@@ -1940,7 +2260,7 @@ namespace VaroniaBackOffice
                     if (!p.WaitForExit(180000))
                     {
                         try { p.Kill(); } catch { }
-                        return (-1, SafeRead(outTask), "timeout adb (180 s) : " + SafeRead(errTask));
+                        return (-1, SafeRead(outTask), "ADB timed out after 180 seconds: " + SafeRead(errTask));
                     }
                     // WaitForExit(int) ne garantit pas la fin des lectures asynchrones : on les attend.
                     Task.WaitAll(new Task[] { outTask, errTask }, 5000);
@@ -1949,7 +2269,7 @@ namespace VaroniaBackOffice
             }
             catch (Exception ex)
             {
-                return (-1, "", "adb introuvable ou erreur : " + ex.Message);
+                return (-1, "", "ADB is missing or returned an error: " + ex.Message);
             }
         }
 
@@ -1977,8 +2297,15 @@ namespace VaroniaBackOffice
         static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
         const uint SWP_NOMOVE = 0x0002, SWP_NOSIZE = 0x0001, SWP_NOACTIVATE = 0x0010;
 
+        private const string ProgressWindowTitle = "Varonia Build · Progress";
         bool _topmost;
         static bool s_yieldToUnity;
+        static bool s_shaderMilestoneShown;
+        static int s_buildThreadId;
+        static bool s_repaintingMilestone;
+        static MethodInfo s_repaintImmediately = typeof(EditorWindow).GetMethod(
+            "RepaintImmediately", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public,
+            null, Type.EmptyTypes, null);
 
         static readonly Color colBg          = new Color(0.11f, 0.11f, 0.14f, 1f);
         static readonly Color colAccent      = new Color(0.30f, 0.85f, 0.65f, 1f);
@@ -1991,13 +2318,65 @@ namespace VaroniaBackOffice
         public static void SetState(string step, string sub, float progress, bool indeterminate = false)
         {
             StepLabel = step; SubLabel = sub; Progress = Mathf.Clamp01(progress); Indeterminate = indeterminate;
-            if (HasOpenInstances<Buildwindows>()) GetWindow<Buildwindows>().Repaint();
+            foreach (var window in Resources.FindObjectsOfTypeAll<Buildwindows>())
+            {
+                if (s_yieldToUnity && TryRepaintMilestone(window)) continue;
+                window.Repaint();
+            }
+        }
+
+        internal static void ReportUnityMilestone(string step, string detail)
+        {
+            if (!s_yieldToUnity || System.Threading.Thread.CurrentThread.ManagedThreadId != s_buildThreadId) return;
+            if (StepLabel == step && SubLabel == detail) return;
+            SetState(step, detail, 0f, indeterminate: true);
+        }
+
+        internal static void ReportUnityShaderMilestone()
+        {
+            if (!s_yieldToUnity || s_shaderMilestoneShown ||
+                System.Threading.Thread.CurrentThread.ManagedThreadId != s_buildThreadId) return;
+            s_shaderMilestoneShown = true;
+            ReportUnityMilestone("SHADERS", "Preparing shader variants…");
+        }
+
+        static bool TryRepaintMilestone(Buildwindows window)
+        {
+            // A synchronous player build can defer scheduled repaints. Redraw just this
+            // window at build callbacks and fall back to a normal repaint on other editors.
+            if (s_repaintImmediately == null || s_repaintingMilestone) return false;
+
+            s_repaintingMilestone = true;
+            try
+            {
+                s_repaintImmediately.Invoke(window, null);
+                return true;
+            }
+            catch (Exception e)
+            {
+                s_repaintImmediately = null;
+                UnityEngine.Debug.LogWarning("[VaroniaBuild] Immediate refresh unavailable: " +
+                    (e.InnerException ?? e).Message);
+                return false;
+            }
+            finally
+            {
+                s_repaintingMilestone = false;
+            }
+        }
+
+        static bool SetProgressWindowTopmost(bool topmost)
+        {
+            if (Application.platform != RuntimePlatform.WindowsEditor) return false;
+            IntPtr hwnd = FindWindow(null, ProgressWindowTitle);
+            return hwnd != IntPtr.Zero && SetWindowPos(hwnd, topmost ? HWND_TOPMOST : HWND_NOTOPMOST,
+                0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
 
         public static void ShowWindow(bool large = false)
         {
             float W = large ? 680 : 540, H = large ? 220 : 148;
-            var w = GetWindow<Buildwindows>(true, "Varonia Build");
+            var w = GetWindow<Buildwindows>(true, ProgressWindowTitle);
             w.minSize = w.maxSize = new Vector2(W, H);
             w.position = new Rect(Screen.currentResolution.width / 2f - W / 2f, Screen.currentResolution.height / 2f - H / 2f, W, H);
         }
@@ -2005,27 +2384,24 @@ namespace VaroniaBackOffice
         public static void CloseWindow()
         {
             if (!HasOpenInstances<Buildwindows>()) return;
-            IntPtr hwnd = FindWindow(null, "Varonia Build");
-            if (hwnd != IntPtr.Zero) SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            GetWindow<Buildwindows>().Close();
+            SetProgressWindowTopmost(false);
+            foreach (var window in Resources.FindObjectsOfTypeAll<Buildwindows>())
+                window.Close();
         }
 
-        /// <summary>
-        /// Pendant BuildPipeline.BuildPlayer, l'éditeur ne redessine plus cette fenêtre (barre figée) et Unity affiche
-        /// sa propre barre de progression au centre de l'écran. Au premier plan et centrée, cette fenêtre la masquait :
-        /// on croyait le build bloqué alors qu'il avançait derrière. On retire donc le « toujours au premier plan » et
-        /// on la remonte en haut de l'écran le temps du build Unity.
-        /// </summary>
+        /// <summary>Réserve le centre de l’écran à la progression native de Unity.</summary>
         public static void YieldToUnityProgress()
         {
+            s_buildThreadId = System.Threading.Thread.CurrentThread.ManagedThreadId;
+            s_shaderMilestoneShown = false;
             s_yieldToUnity = true;
-            IntPtr hwnd = FindWindow(null, "Varonia Build");
-            if (hwnd != IntPtr.Zero) SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            SetProgressWindowTopmost(false);
             foreach (var w in Resources.FindObjectsOfTypeAll<Buildwindows>())
             {
                 w._topmost = false;
                 var p = w.position;
-                w.position = new Rect(p.x, 60f, p.width, p.height);
+                Rect desktop = UnityEditorInternal.InternalEditorUtility.GetBoundsOfDesktopAtPoint(p.center);
+                w.position = new Rect(p.x, desktop.yMin + 60f, p.width, p.height);
             }
         }
 
@@ -2046,10 +2422,7 @@ namespace VaroniaBackOffice
         void OnGUI()
         {
             if (!_topmost && !s_yieldToUnity)
-            {
-                IntPtr hwnd = FindWindow(null, "Varonia Build");
-                if (hwnd != IntPtr.Zero) { SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); _topmost = true; }
-            }
+                _topmost = SetProgressWindowTopmost(true);
 
             float W = position.width, H = position.height;
             EditorGUI.DrawRect(new Rect(0, 0, W, H), colBg);
@@ -2091,7 +2464,8 @@ namespace VaroniaBackOffice
             GUILayout.Space(20);
             GUILayout.Label(SubLabel, new GUIStyle { fontSize = 10, normal = { textColor = colTextSecond }, padding = new RectOffset(0, 0, 2, 2) });
             GUILayout.FlexibleSpace();
-            GUILayout.Label(Indeterminate ? "…" : $"{Mathf.RoundToInt(Progress * 100)} %", new GUIStyle { fontSize = 11, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleRight, normal = { textColor = colAccent }, padding = new RectOffset(0, 0, 2, 2) });
+            string progressLabel = s_yieldToUnity ? "Unity build progress" : Indeterminate ? "…" : $"{Mathf.RoundToInt(Progress * 100)} %";
+            GUILayout.Label(progressLabel, new GUIStyle { fontSize = 11, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleRight, normal = { textColor = colAccent }, padding = new RectOffset(0, 0, 2, 2) });
             GUILayout.Space(20);
             EditorGUILayout.EndHorizontal();
             GUILayout.Space(14);
@@ -2163,9 +2537,9 @@ namespace VaroniaBackOffice
             EditorGUI.DrawRect(new Rect(0, 0, W, 3), colAccent);
 
             GUILayout.Space(24);
-            GUILayout.Label("✅  PIPELINE TERMINÉ", new GUIStyle { fontSize = 22, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter, normal = { textColor = colAccent } });
+            GUILayout.Label("✅  PIPELINE COMPLETE", new GUIStyle { fontSize = 22, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter, normal = { textColor = colAccent } });
             GUILayout.Space(4);
-            GUILayout.Label("Toutes les étapes ont été exécutées avec succès", new GUIStyle { fontSize = 11, alignment = TextAnchor.MiddleCenter, normal = { textColor = colTextSecond } });
+            GUILayout.Label("All steps completed successfully", new GUIStyle { fontSize = 11, alignment = TextAnchor.MiddleCenter, normal = { textColor = colTextSecond } });
 
             GUILayout.Space(20);
 
@@ -2208,7 +2582,7 @@ namespace VaroniaBackOffice
             GUILayout.Space(16);
             EditorGUILayout.BeginHorizontal();
             GUILayout.FlexibleSpace();
-            if (GUILayout.Button("Fermer", GUILayout.Height(28), GUILayout.Width(100))) Close();
+            if (GUILayout.Button("Close", GUILayout.Height(28), GUILayout.Width(100))) Close();
             GUILayout.FlexibleSpace();
             EditorGUILayout.EndHorizontal();
         }
@@ -2237,9 +2611,9 @@ namespace VaroniaBackOffice
             GUILayout.Space(12);
             EditorGUILayout.BeginHorizontal();
             GUILayout.Space(16);
-            GUILayout.Label("❌  BUILD ÉCHOUÉ", new GUIStyle { fontSize = 18, fontStyle = FontStyle.Bold, normal = { textColor = colError } });
+            GUILayout.Label("❌  BUILD FAILED", new GUIStyle { fontSize = 18, fontStyle = FontStyle.Bold, normal = { textColor = colError } });
             GUILayout.FlexibleSpace();
-            GUILayout.Label($"{errors} erreur(s)  ·  {_buildTimeSec:F1}s", new GUIStyle { fontSize = 10, alignment = TextAnchor.MiddleRight, normal = { textColor = colTextMuted }, padding = new RectOffset(0, 0, 6, 0) });
+            GUILayout.Label($"{errors} error(s)  ·  {_buildTimeSec:F1}s", new GUIStyle { fontSize = 10, alignment = TextAnchor.MiddleRight, normal = { textColor = colTextMuted }, padding = new RectOffset(0, 0, 6, 0) });
             GUILayout.Space(16);
             EditorGUILayout.EndHorizontal();
 
@@ -2267,7 +2641,7 @@ namespace VaroniaBackOffice
             if (filtered.Count == 0)
             {
                 GUILayout.Space(40);
-                GUILayout.Label("Aucune erreur à afficher", new GUIStyle { fontSize = 12, alignment = TextAnchor.MiddleCenter, normal = { textColor = colTextMuted } });
+                GUILayout.Label("No errors to display", new GUIStyle { fontSize = 12, alignment = TextAnchor.MiddleCenter, normal = { textColor = colTextMuted } });
             }
 
             for (int i = 0; i < filtered.Count; i++)
@@ -2278,11 +2652,11 @@ namespace VaroniaBackOffice
             GUILayout.Space(4);
             EditorGUILayout.BeginHorizontal();
             GUILayout.FlexibleSpace();
-            if (GUILayout.Button("Copier tout dans le presse-papier", GUILayout.Height(26), GUILayout.Width(260)))
+            if (GUILayout.Button("Copy Report to Clipboard", GUILayout.Height(26), GUILayout.Width(260)))
             {
                 var sb = new System.Text.StringBuilder();
                 sb.AppendLine($"=== Varonia Build Report — {DateTime.Now:yyyy-MM-dd HH:mm} ===");
-                sb.AppendLine($"Résultat : ÉCHOUÉ  |  Erreurs : {errors}");
+                sb.AppendLine($"Result: FAILED  |  Errors: {errors}");
                 sb.AppendLine();
                 foreach (var m in _messages)
                 {
@@ -2290,7 +2664,7 @@ namespace VaroniaBackOffice
                     sb.AppendLine($"[ERR]{loc} {m.Content}");
                 }
                 EditorGUIUtility.systemCopyBuffer = sb.ToString();
-                UnityEngine.Debug.Log("[VaroniaBuild] Rapport copié dans le presse-papier.");
+                UnityEngine.Debug.Log("[VaroniaBuild] Report copied to clipboard.");
             }
             GUILayout.Space(16);
             EditorGUILayout.EndHorizontal();

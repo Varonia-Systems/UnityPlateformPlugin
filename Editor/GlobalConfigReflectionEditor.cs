@@ -276,6 +276,7 @@ namespace VaroniaBackOffice
                 try
                 {
                     var jObj = JObject.Parse(File.ReadAllText(_savePath));
+                    GlobalConfig.MigrateLegacyVrs(jObj);
                     _configObj = Activator.CreateInstance(configType);
                     foreach (var field in _knownFields)
                     {
@@ -283,6 +284,7 @@ namespace VaroniaBackOffice
                         try { field.SetValue(_configObj, token.ToObject(field.FieldType)); }
                         catch { /* ignore type mismatches — keep default */ }
                     }
+                    LoadExtraFields(jObj);
                 }
                 catch (Exception e)
                 {
@@ -294,28 +296,18 @@ namespace VaroniaBackOffice
                 _configObj = Activator.CreateInstance(configType);
             }
 
-            LoadExtraFields();
             _isDirty = false;
         }
 
-        private void LoadExtraFields()
+        private void LoadExtraFields(JObject json)
         {
-            _extraFields.Clear();
-            if (!File.Exists(_savePath)) return;
-            try
-            {
-                var jObj  = JObject.Parse(File.ReadAllText(_savePath));
-                var known = new HashSet<string>();
-                if (_knownFields != null)
-                    foreach (var f in _knownFields) known.Add(f.Name);
-                foreach (var prop in jObj.Properties())
-                    if (!known.Contains(prop.Name))
-                        _extraFields[prop.Name] = prop.Value;
-            }
-            catch (Exception e)
-            {
-                Debug.LogError($"[Config Editor] Erreur lecture JSON : {e.Message}");
-            }
+            var known = new HashSet<string>();
+            foreach (var field in _knownFields)
+                known.Add(field.Name);
+
+            foreach (var property in json.Properties())
+                if (!known.Contains(property.Name))
+                    _extraFields[property.Name] = property.Value;
         }
 
         // ─── GUI ──────────────────────────────────────────────────────────────────
@@ -461,12 +453,10 @@ namespace VaroniaBackOffice
             // Spatial
             { "DontUseSpatialSync", "Disables the whole spatial system: VaroniaSync does nothing on the camera rig (no SyncPos / SyncQuaterion, no boundary), VaroniaPosMul applies no coef mul (Multiplier), and a boundary placed manually in the scene does not build either." },
 
+            { nameof(GlobalConfig.DontUseVRS), "Disables Variable Rate Shading when checked. Leave unchecked to enable it on supported hardware." },
+
             // Devices (multi-arme)
             { "Devices", "Per-weapon binding list. Index in this list = weaponIndex used by VaroniaInput / VaroniaWeaponTracking." },
-
-            // VR
-            { "VRS",         "Variable Rate Shading: true = allowed, false = off. Read by the game; the back office does not apply it itself." },
-            { "HeadsetName", "Manual override for detected VR headset name (e.g. 'Pico 4 Ultra', 'Vive Focus 3'). Leave empty to auto-detect via OpenVR / OpenXR. Drives debug latency chart selection. A name containing 'pulsar' selects neither the VSVR nor the VBS chart." },
         };
 
         private static string GetTooltip(string fieldName) =>

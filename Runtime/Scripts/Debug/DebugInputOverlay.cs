@@ -62,6 +62,7 @@ namespace VaroniaBackOffice
 
         private void Awake()
         {
+            if (GlobalConfig.IsPulsarStreamer()) { enabled = false; return; } // Pulsar : pas d'UI de debug
             tracking = GetComponentInParent<VaroniaWeaponTracking>();
             if (tracking != null)
             {

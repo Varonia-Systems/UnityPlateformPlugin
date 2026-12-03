@@ -108,6 +108,7 @@ namespace VaroniaBackOffice
         private void OnDisable()
         {
             if (_orthoTex != null) { DestroyImmediate(_orthoTex); _orthoTex = null; }
+            SpatialBoundarySceneOverlay.RequestRepaint();
         }
 
         /// <summary>Live config currently edited in this window (or null). Used by
@@ -306,12 +307,7 @@ namespace VaroniaBackOffice
 
             _knownFields = configType.GetFields(BindingFlags.Public | BindingFlags.Instance);
 
-            // Same directory as GlobalConfig.json
-            _savePath = Path.Combine(
-                Application.persistentDataPath
-                    .Replace(Application.companyName + "/" + Application.productName, "Varonia"),
-                "NewSpatial.json"
-            );
+            _savePath = SpatialBoundarySceneOverlay.ConfigPath;
 
             if (File.Exists(_savePath))
             {
@@ -336,6 +332,7 @@ namespace VaroniaBackOffice
             LoadExtraFields();
             _isDirty = false;
             CaptureGhostSnapshot(); // baseline ghost reference = freshly-loaded state
+            SpatialBoundarySceneOverlay.RequestRepaint();
         }
 
         private void LoadExtraFields()

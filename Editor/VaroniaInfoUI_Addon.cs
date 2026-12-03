@@ -1,12 +1,21 @@
 using System;
 using System.IO;
-using System.Reflection;
 using UnityEditor;
 using UnityEngine;
 
 namespace VaroniaBackOffice
 {
     public class VaroniaInfoUI_Addon : EditorWindow
+    {
+        private VaroniaAdvancedSettingsForm _form;
+
+        public static void ShowWindow() =>
+            SettingsService.OpenProjectSettings(VaroniaProjectSettings.AdvancedSettingsPath);
+
+        private void OnGUI() => VaroniaProjectSettings.DrawAdvancedGUI(ref _form);
+    }
+
+    internal sealed class VaroniaAdvancedSettingsForm
     {
         // ─── State ────────────────────────────────────────────────────────────────
         private string _gameId            = "";
@@ -23,6 +32,7 @@ namespace VaroniaBackOffice
         // ── Style cache ──
         static bool     stylesBuilt;
         static GUIStyle headerStyle;
+        static GUIStyle cardStyle;
         static GUIStyle sectionStyle;
         static GUIStyle footerStyle;
         static GUIStyle buttonStyle;
@@ -30,8 +40,8 @@ namespace VaroniaBackOffice
         static GUIStyle fieldLabelStyle;
 
         // ── Colors ──
-        static readonly Color colBg          = new Color(0.11f, 0.11f, 0.14f, 1f);
-        static readonly Color colCard        = new Color(0.15f, 0.15f, 0.19f, 1f);
+        internal static readonly Color BackgroundColor = new Color(0.11f, 0.11f, 0.14f, 1f);
+        static readonly Color colCard        = new Color(0.18f, 0.18f, 0.22f, 1f);
         static readonly Color colAccent      = new Color(0.30f, 0.85f, 0.65f, 1f);
         static readonly Color colAccentDim   = new Color(0.30f, 0.85f, 0.65f, 0.15f);
         static readonly Color colWarn        = new Color(1f,    0.75f, 0.30f, 1f);
@@ -48,20 +58,8 @@ namespace VaroniaBackOffice
 
         // ─────────────────────────────────────────────────────────────────────────
 
-#if VBO_ADVANCED
-        [MenuItem("Varonia/Project Settings")]
-#endif
-        public static void ShowWindow()
+        internal VaroniaAdvancedSettingsForm()
         {
-            var w = GetWindow<VaroniaInfoUI_Addon>("Project Settings");
-            w.minSize = new Vector2(520, 500);
-        }
-
-        // ─── Lifecycle ────────────────────────────────────────────────────────────
-
-        private void OnEnable()
-        {
-            VaroniaProjectSettings.ApplyForceDisableBoundary();
             Load();
         }
 
@@ -91,18 +89,9 @@ namespace VaroniaBackOffice
             _orthoSourcePath   = EditorPrefs.GetString(BaseKey + "OrthoSourcePath");
             _7ZipPath          = EditorPrefs.GetString(BaseKey + "7ZipPath");
             _forceDisableBoundary = EditorPrefs.GetBool(BaseKey + "ForceDisableBoundaryWarning", false);
-
-            SetAdvBoundaryForceDisable(_forceDisableBoundary);
+            VaroniaProjectSettings.ApplyForceDisableBoundary();
 
             _isDirty = false;
-        }
-
-        private static void SetAdvBoundaryForceDisable(bool value)
-        {
-            var type = Type.GetType("VaroniaBackOffice.AdvBoundary, VboAdvBoundary.Runtime");
-            if (type == null) return;
-            var prop = type.GetProperty("ForceDisableBoundaryWarning", BindingFlags.Public | BindingFlags.Static);
-            if (prop != null) prop.SetValue(null, value);
         }
 
         // ─── Save ─────────────────────────────────────────────────────────────────
@@ -121,7 +110,7 @@ namespace VaroniaBackOffice
             EditorPrefs.SetString(BaseKey + "7ZipPath",          _7ZipPath);
             EditorPrefs.SetBool(BaseKey + "ForceDisableBoundaryWarning", _forceDisableBoundary);
 
-            SetAdvBoundaryForceDisable(_forceDisableBoundary);
+            VaroniaProjectSettings.ApplyForceDisableBoundary();
 
             _isDirty = false;
             Debug.Log("[Project Settings] Sauvegardé.");
@@ -199,6 +188,13 @@ namespace VaroniaBackOffice
                 padding   = new RectOffset(0, 0, 0, 0),
             };
 
+            cardStyle = new GUIStyle
+            {
+                padding = new RectOffset(12, 12, 10, 10),
+                stretchWidth = true,
+                normal = { background = MakeTex(colCard) },
+            };
+
             tagStyle = new GUIStyle
             {
                 fontSize  = 9,
@@ -250,12 +246,9 @@ namespace VaroniaBackOffice
 
         // ─── GUI ──────────────────────────────────────────────────────────────────
 
-        private void OnGUI()
+        internal void Draw()
         {
             BuildStyles();
-
-            // Fond sombre pleine fenêtre
-            EditorGUI.DrawRect(new Rect(0, 0, position.width, position.height), colBg);
 
             EditorGUILayout.Space(12);
 
@@ -467,35 +460,21 @@ namespace VaroniaBackOffice
 
         void DrawCard(Action content, Color accentColor)
         {
-            EditorGUILayout.BeginHorizontal();
-            GUILayout.Space(12);
-            EditorGUILayout.BeginVertical();
+            Rect rect = EditorGUILayout.BeginVertical(cardStyle);
+            if (Event.current.type == EventType.Repaint)
+                EditorGUI.DrawRect(new Rect(rect.x, rect.y, rect.width, 2), accentColor);
 
-            Rect r   = EditorGUILayout.BeginVertical();
-            r.x     -= 4; r.width  += 8;
-            r.y     -= 4; r.height += 8;
-
-            EditorGUI.DrawRect(r, colCard);
-            EditorGUI.DrawRect(new Rect(r.x, r.y, r.width, 2), accentColor);
-
-            GUILayout.Space(12);
             content();
-            GUILayout.Space(12);
-
             EditorGUILayout.EndVertical();
-            EditorGUILayout.EndVertical();
-            GUILayout.Space(12);
-            EditorGUILayout.EndHorizontal();
         }
 
         void DrawSectionLabel(string text) => GUILayout.Label(text, sectionStyle);
 
         void DrawDivider()
         {
-            Rect r   = GUILayoutUtility.GetRect(1, 1);
-            r.x     += 20;
-            r.width -= 40;
-            EditorGUI.DrawRect(r, colDivider);
+            Rect rect = GUILayoutUtility.GetRect(0, 1, GUILayout.ExpandWidth(true));
+            if (Event.current.type == EventType.Repaint)
+                EditorGUI.DrawRect(rect, colDivider);
         }
     }
 }

@@ -89,6 +89,7 @@ namespace VaroniaBackOffice
 
         private void Start()
         {
+            if (GlobalConfig.IsPulsarStreamer()) { enabled = false; return; } // Pulsar : pas d'UI de debug
             _cam = Camera.main;
             if (_cam == null)
             {

@@ -5,6 +5,7 @@ using System.Reflection;
 using UnityEditor;
 using UnityEditor.Build;
 using UnityEngine;
+using UnityEngine.UIElements;
 
 namespace VaroniaBackOffice
 {
@@ -13,6 +14,8 @@ namespace VaroniaBackOffice
     {
         // ─── Constantes ───────────────────────────────────────────────────────────
 
+        private const string SettingsPath = "Project/Varonia Back Office";
+        internal const string AdvancedSettingsPath = SettingsPath + "/Advanced Parameters";
         private const string DefineSymbol    = "VBO_ADVANCED";
         private const string SteamVRSymbol   = "STEAMVR_ENABLED";
         private const string StrikerSymbol   = "STRIKER_LINK";
@@ -293,7 +296,7 @@ namespace VaroniaBackOffice
         [SettingsProvider]
         public static SettingsProvider CreateProvider()
         {
-            return new SettingsProvider("Project/Varonia Back Office", SettingsScope.Project)
+            return new SettingsProvider(SettingsPath, SettingsScope.Project)
             {
                 label    = "Varonia Back Office",
                 keywords = new HashSet<string> { "Varonia", "BackOffice", "SteamVR", "OpenXR", "MQTT", "Tracking" },
@@ -302,6 +305,122 @@ namespace VaroniaBackOffice
         }
 
         // ─── GUI ──────────────────────────────────────────────────────────────────
+
+        [SettingsProvider]
+        public static SettingsProvider CreateAdvancedProvider()
+        {
+            VaroniaAdvancedSettingsForm form = null;
+            VisualElement content = null;
+            StyleColor previousBackground = default;
+            return new SettingsProvider(AdvancedSettingsPath, SettingsScope.Project)
+            {
+                label = "Advanced Parameters",
+                keywords = new HashSet<string>
+                    { "Varonia", "Advanced", "Game ID", "Build", "Build Server", "Content Source", "Ortho Source", "7-Zip", "Boundary" },
+                activateHandler = (_, root) =>
+                {
+                    content = root;
+                    previousBackground = root.style.backgroundColor;
+                    root.style.backgroundColor = VaroniaAdvancedSettingsForm.BackgroundColor;
+                },
+                deactivateHandler = () =>
+                {
+                    if (content != null) content.style.backgroundColor = previousBackground;
+                    content = null;
+                },
+                guiHandler = _ => DrawAdvancedGUI(ref form)
+            };
+        }
+
+        internal static void DrawAdvancedGUI(ref VaroniaAdvancedSettingsForm form)
+        {
+            EnsureStyles();
+            string defines = GetDefines();
+            bool current = HasDefine(defines, DefineSymbol);
+            bool enabled = current;
+
+            DrawSectionCard("🔧  Advanced Parameters",
+                "Configure the project, build paths and build sounds.",
+                ColorAccentBlue, () =>
+                {
+                    enabled = EditorGUILayout.ToggleLeft(
+                        new GUIContent("Enable Advanced Parameters", "Shows project configuration and enables the Varonia Build Menu."),
+                        current);
+                });
+
+            if (enabled != current)
+            {
+                SetDefines(enabled ? AddDefine(defines, DefineSymbol) : RemoveDefine(defines, DefineSymbol));
+                return;
+            }
+
+            if (!enabled) return;
+            if (form == null) form = new VaroniaAdvancedSettingsForm();
+            form.Draw();
+        }
+
+        [SettingsProvider]
+        public static SettingsProvider CreateSceneProvider()
+        {
+            return new SettingsProvider(SettingsPath + "/Scènes", SettingsScope.Project)
+            {
+                label = "Scènes",
+                keywords = new HashSet<string> { "Scènes", "Scene", "Advanced Change Scene", "Debug Scene Menu", "Target Object Name", "Target Method Name" },
+                guiHandler = DrawSceneSettings
+            };
+        }
+
+        private static void DrawSceneSettings(string searchContext)
+        {
+            EnsureStyles();
+
+            var settings = LoadSettings();
+            if (settings == null)
+            {
+                DrawMissingSettings();
+                return;
+            }
+
+            var so = new SerializedObject(settings);
+            so.Update();
+
+            // ── Section : Advanced Change Scene ──────────────────────────────────
+            DrawSectionCard(
+                "🗺  Advanced Change Scene",
+                "Replace the classic build-scene list in the F1 menu with custom boards of " +
+                "scenes (each with a thumbnail). The displayed board is selected by a GameConfig " +
+                "field (int/enum) chosen by reflection.",
+                ColorAccentGreen,
+                () => DrawAdvancedChangeScene(so)
+            );
+
+            // ── Section : Debug Scene Menu ───────────────────────────────────────
+            DrawSectionCard(
+                "🛠  Debug Scene Menu",
+                "Routes the debug scene menu selection to a specific GameObject/method.",
+                ColorAccentBlue,
+                () =>
+                {
+                    EditorGUILayout.PropertyField(
+                        so.FindProperty("debugMenuTargetObjectName"),
+                        new GUIContent("Target Object Name", "Name of the GameObject in the scene that should receive the message.")
+                    );
+
+                    EditorGUILayout.PropertyField(
+                        so.FindProperty("debugMenuTargetMethodName"),
+                        new GUIContent("Target Method Name", "Name of the method to call on that GameObject (accepts string).")
+                    );
+
+                    if (string.IsNullOrEmpty(so.FindProperty("debugMenuTargetObjectName").stringValue))
+                    {
+                        GUILayout.Space(4);
+                        EditorGUILayout.HelpBox("If left empty, the menu will directly load the scene via SceneManager.", MessageType.Info);
+                    }
+                }
+            );
+
+            ApplySettings(so);
+        }
 
         private static void DrawGUI(string searchContext)
         {
@@ -314,13 +433,7 @@ namespace VaroniaBackOffice
 
             if (settings == null)
             {
-                GUILayout.Space(8);
-                EditorGUILayout.HelpBox(
-                    "⚠  VaroniaRuntimeSettings not found.\n" +
-                    "Searching by type 'VaroniaRuntimeSettings' in Assets.\n\n" +
-                    "Restart the editor or check the package installation.",
-                    MessageType.Warning
-                );
+                DrawMissingSettings();
                 return;
             }
 
@@ -386,32 +499,6 @@ namespace VaroniaBackOffice
                 }
             );
 
-            // ── Section : Advanced ───────────────────────────────────────────────
-            DrawSectionCard(
-                "🔧  Advanced Parameters",
-                "Enables advanced Varonia menus (Build Menu, extended Project Settings) " +
-                "via the VBO_ADVANCED define.",
-                ColorAccentBlue,
-                () =>
-                {
-                    bool current = HasDefine(defines, DefineSymbol);
-                    bool next    = DrawToggleRow("Enable Advanced Parameters",
-                        "Unlocks the Varonia/Build Menu and Varonia/Project Settings menus.",
-                        current);
-                    if (next != current)
-                    {
-                        SetDefines(next ? AddDefine(defines, DefineSymbol) : RemoveDefine(defines, DefineSymbol));
-                        defines = GetDefines();
-                    }
-
-                    if (current)
-                    {
-                        GUILayout.Space(2);
-                        EditorGUILayout.LabelField("✔  VBO_ADVANCED active — advanced menus available.", _styleDescription);
-                    }
-                }
-            );
-
             // ── Section : AutoSizing ───────────────────────────────────────────
             DrawSectionCard(
                 "📏  AutoSizing",
@@ -428,10 +515,10 @@ namespace VaroniaBackOffice
 
             // ── Section : SteamVR ────────────────────────────────────────────────
             DrawSectionCard(
-                "🎮  SteamVR Tracking",
-                "Enables SteamVR (OpenVR) support for controller and Vive Tracker tracking " +
-                "via SteamVRBridge.",
-                ColorAccentGreen,
+                "🎮  SteamVR Tracking (Deprecated)",
+                "Legacy OpenVR tracking for controllers and Vive Trackers via SteamVRBridge. " +
+                "Use OpenXR for new projects.",
+                ColorAccentOrange,
                 () =>
                 {
                     bool current = HasDefine(defines, SteamVRSymbol);
@@ -497,16 +584,6 @@ namespace VaroniaBackOffice
                 }
             );
 #endif
-
-            // ── Section : Advanced Change Scene ──────────────────────────────────
-            DrawSectionCard(
-                "🗺  Advanced Change Scene",
-                "Replace the classic build-scene list in the F1 menu with custom boards of " +
-                "scenes (each with a thumbnail). The displayed board is selected by a GameConfig " +
-                "field (int/enum) chosen by reflection.",
-                ColorAccentGreen,
-                () => DrawAdvancedChangeScene(so)
-            );
 
             // ── Section : Game Config ───────────────────────────────────────────
             DrawSectionCard(
@@ -622,62 +699,6 @@ namespace VaroniaBackOffice
                 }
             );
 
-            // ── Section : Console Debug ──────────────────────────────────────────
-            DrawSectionCard(
-                "🖥  Console Debug",
-                "Filtres d'exclusion pour VaroniaConsoleDisplay. " +
-                "Toute entrée de log contenant l'un de ces termes sera masquée dans la console overlay.",
-                ColorAccentOrange,
-                () =>
-                {
-                    var filtersProp = so.FindProperty("consoleExcludeFilters");
-                    EditorGUILayout.LabelField("Exclude Filters (contains)", EditorStyles.boldLabel);
-                    GUILayout.Space(2);
-
-                    for (int i = 0; i < filtersProp.arraySize; i++)
-                    {
-                        EditorGUILayout.BeginHorizontal();
-                        var elem = filtersProp.GetArrayElementAtIndex(i);
-                        elem.stringValue = EditorGUILayout.TextField(elem.stringValue);
-                        if (GUILayout.Button("✕", GUILayout.Width(24)))
-                            filtersProp.DeleteArrayElementAtIndex(i);
-                        EditorGUILayout.EndHorizontal();
-                    }
-
-                    GUILayout.Space(4);
-                    if (GUILayout.Button("+ Add Filter", GUILayout.Width(100)))
-                    {
-                        filtersProp.InsertArrayElementAtIndex(filtersProp.arraySize);
-                        filtersProp.GetArrayElementAtIndex(filtersProp.arraySize - 1).stringValue = "";
-                    }
-                }
-            );
-
-            // ── Section : Debug Scene Menu ───────────────────────────────────────
-            DrawSectionCard(
-                "🛠  Debug Scene Menu",
-                "Routes the debug scene menu selection to a specific GameObject/method.",
-                ColorAccentBlue,
-                () =>
-                {
-                    EditorGUILayout.PropertyField(
-                        so.FindProperty("debugMenuTargetObjectName"),
-                        new GUIContent("Target Object Name", "Name of the GameObject in the scene that should receive the message.")
-                    );
-
-                    EditorGUILayout.PropertyField(
-                        so.FindProperty("debugMenuTargetMethodName"),
-                        new GUIContent("Target Method Name", "Name of the method to call on that GameObject (accepts string).")
-                    );
-
-                    if (string.IsNullOrEmpty(so.FindProperty("debugMenuTargetObjectName").stringValue))
-                    {
-                        GUILayout.Space(4);
-                        EditorGUILayout.HelpBox("If left empty, the menu will directly load the scene via SceneManager.", MessageType.Info);
-                    }
-                }
-            );
-
             // ── Footer ───────────────────────────────────────────────────────────
             GUILayout.Space(12);
             DrawSeparator(ColorSeparator);
@@ -685,17 +706,26 @@ namespace VaroniaBackOffice
             EditorGUILayout.LabelField("Varonia Back Office Ultimate  •  VBO", _styleVersion);
             GUILayout.Space(4);
 
-            // ── Sauvegarde ───────────────────────────────────────────────────────
-            // Avant : AssetDatabase.SaveAssets() était appelé à chaque ApplyModifiedProperties()
-            // → lag énorme en tapant dans un TextField (re-save de tous les assets dirty à
-            // chaque keystroke). On marque juste dirty maintenant — Unity sauvegarde au prochain
-            // Ctrl+S / scene change / fermeture projet. Pour garder un "auto-save", on planifie
-            // un SaveAssets() débouncé via EditorApplication.update (1s après le dernier edit).
-            if (so.ApplyModifiedProperties())
-            {
-                EditorUtility.SetDirty(settings);
-                ScheduleDebouncedSave();
-            }
+            ApplySettings(so);
+        }
+
+        private static void DrawMissingSettings()
+        {
+            GUILayout.Space(8);
+            EditorGUILayout.HelpBox(
+                "⚠  VaroniaRuntimeSettings not found.\n" +
+                "Searching by type 'VaroniaRuntimeSettings' in Assets.\n\n" +
+                "Restart the editor or check the package installation.",
+                MessageType.Warning
+            );
+        }
+
+        private static void ApplySettings(SerializedObject so)
+        {
+            if (!so.ApplyModifiedProperties()) return;
+
+            EditorUtility.SetDirty(so.targetObject);
+            ScheduleDebouncedSave();
         }
 
         // ── Debounced SaveAssets ─────────────────────────────────────────────────
@@ -860,7 +890,7 @@ namespace VaroniaBackOffice
 
                     imgP.objectReferenceValue = EditorGUILayout.ObjectField(
                         imgP.objectReferenceValue, typeof(Texture2D), false,
-                        GUILayout.Width(64), GUILayout.Height(48));
+                        GUILayout.Width(128), GUILayout.Height(96));
 
                     if (GUILayout.Button("✕", GUILayout.Width(24), GUILayout.Height(48)))
                         sceneToRemove = s;

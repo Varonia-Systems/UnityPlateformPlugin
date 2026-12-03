@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using UnityEngine;
 using UnityEngine.Serialization;
 using UnityEngine.XR;
@@ -137,6 +138,9 @@ namespace VaroniaBackOffice
         
         
         
+        /// <summary>Disables Variable Rate Shading when checked. VRS is enabled by default.</summary>
+        public bool DontUseVRS;
+
         /// <summary>
         /// Liste typée de devices. Un "papa" (racine, <see cref="WeaponBinding.LinkParent"/> vide)
         /// = une arme. Un enfant (LinkParent renseigné) = son tracker de suivi.
@@ -187,35 +191,13 @@ namespace VaroniaBackOffice
             return null;
         }
 
-        [Header("VR")]
-        /// <summary>
-        /// Manual override for the detected VR headset name.
-        /// When empty, the name is auto-detected via OpenVR (<c>Prop_ModelNumber_String</c>)
-        /// or OpenXR (<c>InputDevices</c>). When set, it overrides detection AND drives
-        /// which debug latency chart is shown ("Pico 4 Ultra" → VSVR/ALVR chart,
-        /// "Vive Focus 3" → VBS chart). A name containing "pulsar" (or a SteamVR driver
-        /// named "pulsar*") disables both charts, see <see cref="IsPulsarStreamer"/>.
-        /// </summary>
-        public string HeadsetName = "";
-
-        /// <summary>
-        /// VRS (Variable Rate Shading) : true = autorisé, false = désactivé.
-        /// Simple drapeau de configuration, lu par le jeu ; le back office ne l'applique pas
-        /// lui-même. Par défaut false (comportement inchangé pour les configs existantes).
-        /// </summary>
-        public bool VRS = false;
-
         // ─── Headset resolution ───────────────────────────────────────────────────
 
         /// <summary>
-        /// Returns the effective headset name: <see cref="HeadsetName"/> if set,
-        /// otherwise auto-detected from OpenVR / OpenXR.
+        /// Returns the effective headset name, auto-detected from OpenVR / OpenXR.
         /// </summary>
         public static string ResolveHeadsetName()
         {
-            var cfg = BackOfficeVaronia.Instance != null ? BackOfficeVaronia.Instance.config : null;
-            if (cfg != null && !string.IsNullOrWhiteSpace(cfg.HeadsetName))
-                return cfg.HeadsetName.Trim();
             return AutoDetectHeadsetName();
         }
 
@@ -300,14 +282,45 @@ namespace VaroniaBackOffice
         }
 
         /// <summary>
-        /// True if the HMD is streamed by the Varonia "Pulsar" driver. Detected when the headset
-        /// name OR the SteamVR driver name contains "pulsar" (case-insensitive).
+        /// True if the HMD is streamed by the Varonia "Pulsar" driver. Detected when ANY of:
+        /// the headset name contains "pulsar", the SteamVR driver name contains "pulsar",
+        /// or the local "PulsarServer.exe" process is running (Windows). The process check is
+        /// the most reliable signal and is available from launch, even before SteamVR is ready.
+        /// Evaluated once and cached: Pulsar presence does not change within a session.
         /// A Pulsar-streamed headset is neither VSVR/ALVR nor VBS, whatever its model
         /// (e.g. a Pico 4 Ultra under Pulsar must NOT select the VSVR latency chart).
         /// </summary>
         public static bool IsPulsarStreamer()
         {
-            return ContainsPulsar(ResolveHeadsetName()) || ContainsPulsar(ResolveDriverName());
+            if (_isPulsarCache.HasValue) return _isPulsarCache.Value;
+            bool result = ContainsPulsar(ResolveHeadsetName())
+                       || ContainsPulsar(ResolveDriverName())
+                       || IsPulsarServerRunning();
+            _isPulsarCache = result;
+            return result;
+        }
+
+        private static bool? _isPulsarCache;
+
+        /// <summary>
+        /// True if a local "PulsarServer.exe" process is running. Windows standalone / editor only;
+        /// always false on other platforms. Snapshot at call time (cached by <see cref="IsPulsarStreamer"/>).
+        /// </summary>
+        private static bool IsPulsarServerRunning()
+        {
+#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
+            try
+            {
+                // GetProcessesByName veut le nom SANS l'extension ".exe".
+                var procs = System.Diagnostics.Process.GetProcessesByName("PulsarServer");
+                bool running = procs.Length > 0;
+                foreach (var p in procs) p.Dispose();
+                return running;
+            }
+            catch { return false; }
+#else
+            return false;
+#endif
         }
 
         private static bool ContainsPulsar(string s) =>
@@ -347,6 +360,18 @@ namespace VaroniaBackOffice
             return n == "Vive Focus 3" || n == "Vive VBStreaming Focus3";
         }
 
+        /// <summary>Converts the old positive VRS flag to the current field before loading or editing JSON.</summary>
+        public static void MigrateLegacyVrs(JObject json)
+        {
+            const string legacyKey = "VRS";
+            if (!json.TryGetValue(legacyKey, out var legacyValue)) return;
+
+            if (json.Property(nameof(DontUseVRS)) == null && legacyValue.Type == JTokenType.Boolean)
+                json[nameof(DontUseVRS)] = !legacyValue.Value<bool>();
+
+            json.Remove(legacyKey);
+        }
+
         /// <summary>
         /// Deserializes a JSON string into a GlobalConfig object using Newtonsoft.Json.
         /// </summary>
@@ -356,7 +381,10 @@ namespace VaroniaBackOffice
         {
             try 
             {
-                return JsonConvert.DeserializeObject<GlobalConfig>(jsonString);
+                var json = JsonConvert.DeserializeObject<JObject>(jsonString);
+                if (json == null) return null;
+                MigrateLegacyVrs(json);
+                return json.ToObject<GlobalConfig>();
             }
             catch (System.Exception e)
             {

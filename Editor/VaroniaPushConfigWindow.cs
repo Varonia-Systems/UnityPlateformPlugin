@@ -51,7 +51,9 @@ namespace VaroniaBackOffice.EditorTools
         static Texture2D _cardTex;
         static bool _styles;
 
+#if VBO_PICO_DEVICE_MENU
         [MenuItem("Varonia/PICO Device/Push Files", priority = 211)]
+#endif
         public static void Open()
         {
             var w = GetWindow<VaroniaPushConfigWindow>("Push Files");

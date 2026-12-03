@@ -115,7 +115,11 @@ public class VBSLatencyChart : MonoBehaviour
         }
     }
 
-    private void Awake() => _history = new byte[maxBars];
+    private void Awake()
+    {
+        if (GlobalConfig.IsPulsarStreamer()) { enabled = false; return; } // Pulsar : pas d'UI de debug
+        _history = new byte[maxBars];
+    }
 
     private IEnumerator Start()
     {

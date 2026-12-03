@@ -99,7 +99,10 @@ namespace UnityEngine.XR.OpenXR.Features.Interactions
             InputSystem.InputSystem.RegisterLayout(typeof(ViveTracker),
                         matches: new InputDeviceMatcher()
                         .WithInterface(XRUtilities.InterfaceMatchAnyVersion)
-                        .WithProduct(kDeviceLocalizedName));
+                        // Each action map is named "VIVE Tracker <role>" (see RegisterActionMapsWithRuntime).
+                        // A plain-letters pattern is compared exactly by the Input System, so it would
+                        // match none of them: the leading "^" makes it a prefix regex.
+                        .WithProduct("^" + kDeviceLocalizedName));
 #endif
         }
         

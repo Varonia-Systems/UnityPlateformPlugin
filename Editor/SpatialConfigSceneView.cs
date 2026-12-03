@@ -1,7 +1,7 @@
 // ============================================================================
 // SpatialConfigSceneView.cs
-// Scene-view overlay that draws the SpatialConfig boundaries, toggled from the
-// "Varonia" menu (Varonia ▸ Show Boundary In Scene).
+// Draws the SpatialConfig boundaries in the Scene view. The Varonia menu and
+// toolbar toggle share the same visibility preference.
 //
 // Standalone: works whether or not the SpatialConfig editor window is open.
 //   • If the window IS open, the live (possibly-unsaved) config is drawn so the
@@ -9,54 +9,72 @@
 //   • If it's closed, the boundary is loaded from the same JSON file the editor
 //     uses (…/Varonia/NewSpatial.json).
 //
-// 2019.4-safe: only APIs available since Unity 2019.1 (SceneView.duringSceneGui,
-// Handles.DrawAAPolyLine / SphereHandleCap / DrawWireDisc). No C# 8 syntax.
+// The Varonia menu and drawing also work on editors without toolbar overlays.
 // ============================================================================
 using System;
 using System.IO;
 using Newtonsoft.Json;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.Rendering;
+#if UNITY_2021_2_OR_NEWER
+using UnityEditor.Overlays;
+using UnityEditor.Toolbars;
+using UnityEngine.UIElements;
+#endif
 
 namespace VaroniaBackOffice
 {
     [InitializeOnLoad]
     internal static class SpatialBoundarySceneOverlay
     {
-        private const string MenuPath  = "Varonia/Show Boundary In Scene";
-        private const string PrefKey   = "VBO_ShowBoundaryInScene";
+        private const string MenuPath = "Varonia/Show Boundary In Scene";
+        private const string PrefKey = "VBO_ShowBoundaryInScene";
+        private const double DiskCheckInterval = 1;
 
-        private static Spatial _diskCache; // boundary loaded from JSON (window-closed case)
+        private static Spatial _diskCache;
+        private static string _cachedPath;
+        private static DateTime _lastWriteUtc;
+        private static long _fileLength;
+        private static double _nextDiskCheck;
+        private static bool _diskReadFailed;
 
-        // ─── Boot ───────────────────────────────────────────────────────────────
+        internal static event Action<bool> VisibilityChanged;
+        internal static bool Enabled => EditorPrefs.GetBool(PrefKey, false);
+        internal static string ConfigPath => Path.Combine(
+            Application.persistentDataPath
+                .Replace(Application.companyName + "/" + Application.productName, "Varonia"),
+            "NewSpatial.json");
+
         static SpatialBoundarySceneOverlay()
         {
-            if (Enabled)
+            if (Enabled) StartDrawing();
+        }
+
+        private static void StartDrawing()
+        {
+            _nextDiskCheck = 0;
+            SceneView.duringSceneGui += OnScene;
+            EditorApplication.update += CheckDisk;
+        }
+
+        [MenuItem(MenuPath, false, 100)]
+        internal static void Toggle() => SetEnabled(!Enabled);
+
+        internal static void SetEnabled(bool enabled)
+        {
+            if (Enabled == enabled) return;
+            EditorPrefs.SetBool(PrefKey, enabled);
+            if (enabled)
+                StartDrawing();
+            else
             {
                 SceneView.duringSceneGui -= OnScene;
-                SceneView.duringSceneGui += OnScene;
+                EditorApplication.update -= CheckDisk;
             }
-        }
 
-        private static bool Enabled
-        {
-            get { return EditorPrefs.GetBool(PrefKey, false); }
-            set { EditorPrefs.SetBool(PrefKey, value); }
-        }
-
-        // ─── Menu toggle ────────────────────────────────────────────────────────
-        [MenuItem(MenuPath, false, 100)]
-        private static void Toggle()
-        {
-            bool on = !Enabled;
-            Enabled = on;
-
-            SceneView.duringSceneGui -= OnScene;
-            if (on)
-            {
-                ReloadDisk();                       // refresh the on-disk fallback
-                SceneView.duringSceneGui += OnScene;
-            }
+            Menu.SetChecked(MenuPath, enabled);
+            VisibilityChanged?.Invoke(enabled);
             SceneView.RepaintAll();
         }
 
@@ -89,30 +107,77 @@ namespace VaroniaBackOffice
             return _diskCache;
         }
 
-        private static void ReloadDisk()
+        private static void CheckDisk()
         {
-            _diskCache = null;
+            double now = EditorApplication.timeSinceStartup;
+            if (now < _nextDiskCheck) return;
+            _nextDiskCheck = now + DiskCheckInterval;
+            if (RefreshDisk(ConfigPath)) SceneView.RepaintAll();
+        }
+
+        private static bool RefreshDisk(string path)
+        {
             try
             {
-                string path = Path.Combine(
-                    Application.persistentDataPath
-                        .Replace(Application.companyName + "/" + Application.productName, "Varonia"),
-                    "NewSpatial.json");
-                if (File.Exists(path))
-                    _diskCache = JsonConvert.DeserializeObject<Spatial>(File.ReadAllText(path));
+                var file = new FileInfo(path);
+                if (!file.Exists)
+                {
+                    bool hadCache = _diskCache != null;
+                    _diskCache = null;
+                    _cachedPath = null;
+                    _diskReadFailed = false;
+                    return hadCache;
+                }
+
+                DateTime lastWriteUtc = file.LastWriteTimeUtc;
+                long length = file.Length;
+                if (!_diskReadFailed && _cachedPath == path && _lastWriteUtc == lastWriteUtc && _fileLength == length)
+                    return false;
+
+                var spatial = JsonConvert.DeserializeObject<Spatial>(File.ReadAllText(path));
+                if (spatial == null) throw new JsonSerializationException("NewSpatial.json ne contient aucun Spatial.");
+
+                _diskCache = spatial;
+                _cachedPath = path;
+                _lastWriteUtc = lastWriteUtc;
+                _fileLength = length;
+                _diskReadFailed = false;
+                return true;
             }
-            catch (Exception e)
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is JsonException)
             {
-                Debug.LogWarning("[Varonia] Show Boundary In Scene: lecture JSON échouée — " + e.Message);
+                // Keep the last valid data if a writer has not finished yet, then retry.
+                if (!_diskReadFailed)
+                    Debug.LogWarning("[Varonia] Show Boundary In Scene: lecture JSON échouée — " + e.Message);
+                _diskReadFailed = true;
+                return false;
             }
         }
 
         // ─── Draw ────────────────────────────────────────────────────────────────
         private static void OnScene(SceneView sv)
         {
+            if (Event.current.type != EventType.Repaint) return;
+
             Spatial spatial = GetSpatial();
             if (spatial == null || spatial.Boundaries == null) return;
 
+            // Keep the play-area outline visible behind scene meshes and restore other tools' draw state.
+            CompareFunction previousZTest = Handles.zTest;
+            try
+            {
+                Handles.zTest = CompareFunction.Always;
+                using (new Handles.DrawingScope(Color.white, Matrix4x4.identity))
+                    DrawSpatial(spatial);
+            }
+            finally
+            {
+                Handles.zTest = previousZTest;
+            }
+        }
+
+        private static void DrawSpatial(Spatial spatial)
+        {
             Vector3    origin = PosOf(spatial);
             Quaternion rot    = RotOf(spatial);
 
@@ -174,4 +239,130 @@ namespace VaroniaBackOffice
             return new Quaternion(q.x * k, q.y * k, q.z * k, q.w * k);
         }
     }
+
+#if UNITY_2021_2_OR_NEWER
+#if UNITY_2022_1_OR_NEWER
+    [Overlay(typeof(SceneView), "Varonia/Boundary", "Varonia Boundary", true,
+        defaultDockZone = DockZone.BottomToolbar, defaultDockPosition = DockPosition.Top,
+        defaultLayout = Layout.HorizontalToolbar)]
+#else
+    [Overlay(typeof(SceneView), "Varonia/Boundary", "Varonia Boundary", true)]
+#endif
+    [Icon(SpatialBoundaryToolbar.IconPath)]
+    internal sealed class SpatialBoundaryToolbar :
+#if UNITY_6000_6_OR_NEWER
+        Overlay
+#else
+        ToolbarOverlay
+#endif
+    {
+        internal const string IconPath = "Packages/com.varonia.backofficeultimate/Editor/Resources/Icons/SceneBoundary.png";
+
+#if UNITY_6000_6_OR_NEWER
+        public override VisualElement CreatePanelContent() => new VisualElement();
+
+        public override void OnCreated()
+        {
+            base.OnCreated();
+
+            // The Overlay Menu already provides a native toggle. Keep its displayed state
+            // available to Unity without creating a second visible control in the Scene view.
+            var root = rootVisualElement;
+            root.style.visibility = Visibility.Hidden;
+            root.style.width = 0;
+            root.style.height = 0;
+            root.style.overflow = Overflow.Hidden;
+            root.pickingMode = PickingMode.Ignore;
+            EditorApplication.delayCall += ConnectVisibility;
+        }
+
+        public override void OnWillBeDestroyed()
+        {
+            EditorApplication.delayCall -= ConnectVisibility;
+            displayedChanged -= SpatialBoundarySceneOverlay.SetEnabled;
+            SpatialBoundarySceneOverlay.VisibilityChanged -= UpdateDisplayed;
+            base.OnWillBeDestroyed();
+        }
+
+        private void ConnectVisibility()
+        {
+            // Unity restores an overlay's layout after OnCreated. Apply the boundary preference last.
+            UpdateDisplayed(SpatialBoundarySceneOverlay.Enabled);
+            displayedChanged += SpatialBoundarySceneOverlay.SetEnabled;
+            SpatialBoundarySceneOverlay.VisibilityChanged += UpdateDisplayed;
+        }
+
+        private void UpdateDisplayed(bool enabled) => displayed = enabled;
+#else
+        private Button _collapsedButton;
+
+        public SpatialBoundaryToolbar() : base(SpatialBoundaryToggle.Id) { }
+
+        public override void OnCreated()
+        {
+            base.OnCreated();
+            collapsedChanged += ConfigureCollapsedButton;
+            SpatialBoundarySceneOverlay.VisibilityChanged += UpdateCollapsedTooltip;
+            ConfigureCollapsedButton(collapsed);
+        }
+
+        public override void OnWillBeDestroyed()
+        {
+            collapsedChanged -= ConfigureCollapsedButton;
+            SpatialBoundarySceneOverlay.VisibilityChanged -= UpdateCollapsedTooltip;
+            base.OnWillBeDestroyed();
+        }
+
+        private void ConfigureCollapsedButton(bool isCollapsed)
+        {
+            _collapsedButton = isCollapsed ? rootVisualElement.Q("overlay-collapsed-content")?.Q<Button>() : null;
+            if (_collapsedButton == null) return;
+
+            // Present the collapsed toolbar as a single action, without Unity's popup affordance.
+            var arrow = _collapsedButton.Q(className: "unity-icon-arrow");
+            if (arrow != null) arrow.style.display = DisplayStyle.None;
+            _collapsedButton.style.width = 32;
+            _collapsedButton.style.justifyContent = Justify.Center;
+            _collapsedButton.clickable = new Clickable(SpatialBoundarySceneOverlay.Toggle);
+            UpdateCollapsedTooltip(SpatialBoundarySceneOverlay.Enabled);
+        }
+
+        private void UpdateCollapsedTooltip(bool enabled)
+        {
+            if (_collapsedButton != null)
+                _collapsedButton.tooltip = enabled ? "Masquer la boundary" : "Afficher la boundary";
+        }
+#endif
+    }
+
+#if !UNITY_6000_6_OR_NEWER
+    [EditorToolbarElement(Id, typeof(SceneView))]
+    internal sealed class SpatialBoundaryToggle : EditorToolbarToggle
+    {
+        internal const string Id = "Varonia/BoundaryVisibility";
+
+        public SpatialBoundaryToggle()
+        {
+            icon = EditorGUIUtility.IconContent(SpatialBoundaryToolbar.IconPath).image as Texture2D
+                ?? EditorGUIUtility.IconContent("Grid.BoxTool").image as Texture2D;
+
+            UpdateValue(SpatialBoundarySceneOverlay.Enabled);
+            this.RegisterValueChangedCallback(evt => SpatialBoundarySceneOverlay.SetEnabled(evt.newValue));
+            RegisterCallback<AttachToPanelEvent>(_ =>
+            {
+                SpatialBoundarySceneOverlay.VisibilityChanged += UpdateValue;
+                UpdateValue(SpatialBoundarySceneOverlay.Enabled);
+            });
+            RegisterCallback<DetachFromPanelEvent>(_ =>
+                SpatialBoundarySceneOverlay.VisibilityChanged -= UpdateValue);
+        }
+
+        private void UpdateValue(bool enabled)
+        {
+            SetValueWithoutNotify(enabled);
+            tooltip = enabled ? "Masquer la boundary" : "Afficher la boundary";
+        }
+    }
+#endif
+#endif
 }

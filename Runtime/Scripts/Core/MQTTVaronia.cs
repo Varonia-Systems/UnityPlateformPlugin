@@ -343,6 +343,21 @@ namespace VaroniaBackOffice
             }
 
         }
+
+        public void SetLiveScore(GameScore Score)
+        {
+
+            if (!String.IsNullOrEmpty(BackOfficeVaronia.Instance.config.MQTT_ServerIP))
+            {
+                int GameId = ReadGameId();
+
+                var D = new Dictionary<string, object>();
+                D.Add("Data", Score);
+                D.Add("GameValue", GameId);
+                PublishMsg(JsonConvert.SerializeObject(new MQTT_Payload() { sMethod = "SET_SOFTSCORELIVE", CallerDeviceID = BackOfficeVaronia.Instance.config.MQTT_IDClient, Items = D }));
+            }
+
+        }
 #endif
 
         

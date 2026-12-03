@@ -91,6 +91,7 @@ namespace VaroniaBackOffice
 
         private void Awake()
         {
+            if (GlobalConfig.IsPulsarStreamer()) { enabled = false; return; } // Pulsar : pas d'UI de debug
             _samples = new float[sampleCount];
 #if !VBO_UITOOLKIT_OVERLAYS
             RecalcLayout();

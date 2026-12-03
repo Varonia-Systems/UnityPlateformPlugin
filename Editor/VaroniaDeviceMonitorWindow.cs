@@ -54,7 +54,9 @@ namespace VaroniaBackOffice.EditorTools
         private static readonly Color ColWarn    = new Color(1f, 0.75f, 0.30f, 1f);
         private static readonly Color ColMuted   = new Color(0.55f, 0.55f, 0.62f, 1f);
 
+#if VBO_PICO_DEVICE_MENU
         [MenuItem("Varonia/PICO Device/Device Monitor", priority = 200)]
+#endif
         public static void ShowWindow()
         {
             var w = GetWindow<VaroniaDeviceMonitorWindow>();

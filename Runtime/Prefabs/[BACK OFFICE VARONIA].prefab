@@ -17,7 +17,6 @@ GameObject:
   - component: {fileID: 3277909268905259034}
   - component: {fileID: 2167615902921963347}
   - component: {fileID: 3100889425256832166}
-  - component: {fileID: 8446599911813911572}
   m_Layer: 0
   m_Name: DEBUG
   m_TagString: Untagged
@@ -198,28 +197,6 @@ MonoBehaviour:
   barGap: 3
   helmet: 0
   tracking: 0
---- !u!114 &8446599911813911572
-MonoBehaviour:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 6071055975095573427}
-  m_Enabled: 1
-  m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: 6f56db1310b7423798e2f2fa345df3ce, type: 3}
-  m_Name: 
-  m_EditorClassIdentifier: VboBase.Runtime::VaroniaBackOffice.VaroniaConsoleDisplay
-  corner: 1
-  margin: 12
-  size: {x: 1100, y: 500}
-  fontSize: 16
-  showErrors: 1
-  showWarnings: 1
-  showInfos: 1
-  maxEntries: 200
-  logRefreshInterval: 1
-  scaleFactor: 1.1
 --- !u!1 &6338798957218358811
 GameObject:
   m_ObjectHideFlags: 0

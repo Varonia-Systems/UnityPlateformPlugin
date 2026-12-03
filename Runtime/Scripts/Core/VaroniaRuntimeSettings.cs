@@ -107,13 +107,6 @@ namespace VaroniaBackOffice
         public bool autoStartCalibrationOnInput = true;
 
         /// <summary>
-        /// Filtres d'exclusion pour VaroniaConsoleDisplay.
-        /// Toute entrée de log dont le texte contient l'un de ces termes sera masquée.
-        /// Configurable via Edit > Project Settings > Varonia Back Office.
-        /// </summary>
-        public List<string> consoleExcludeFilters = new List<string>();
-
-        /// <summary>
         /// Effet haptique joué à l'initialisation du Striker (StrikerLink.Unity.Runtime requis).
         /// </summary>
 #if STRIKER_LINK

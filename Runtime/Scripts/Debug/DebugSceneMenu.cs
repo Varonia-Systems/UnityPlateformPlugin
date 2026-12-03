@@ -92,7 +92,7 @@ public class DebugSceneMenu : MonoBehaviour
 
     private enum TriggerPhase { Idle, Arming, Countdown }
     private TriggerPhase _triggerPhase    = TriggerPhase.Idle;
-    private bool         _pendingIsF3     = false; // true = F3 (W/ TUTO), false = F2 (NO TUTO)
+    private bool         _pendingIsF3     = false; // true = F3 (NO TUTO), false = F2 (W/ TUTO) — comme l'affichage du menu
     private float        _holdTimer       = 0f;    // monte vers ArmHoldDuration
     private float        _countdownTimer  = 0f;    // descend depuis CountdownDuration
 
@@ -132,11 +132,20 @@ public class DebugSceneMenu : MonoBehaviour
 
     // ─────────────────────────────────────────────────────────────────────────
 
+    public static System.Func<IEnumerable<string>> GetProjectSceneNames;
+    public static System.Func<string, bool> TryLoadProjectScene;
+
     private void Awake()
     {
-        if (GlobalConfig.IsPulsarStreamer()) { enabled = false; return; } // Pulsar : pas d'UI de debug
+        // Pas de garde Pulsar ici : seules les UI de debug PERMANENTES sont coupées sous Pulsar.
+        // Le menu F1 ne s'affiche qu'à la demande, il reste donc disponible.
         _settings = VaroniaRuntimeSettings.Load();
 
+        if (GetProjectSceneNames != null)
+        {
+            _sceneNames.AddRange(GetProjectSceneNames());
+            return;
+        }
         int count = SceneManager.sceneCountInBuildSettings;
         for (int i = 0; i < count; i++)
         {
@@ -243,7 +252,7 @@ public class DebugSceneMenu : MonoBehaviour
                 {
                     // Appui court → départ immédiat (classique).
                     _triggerPhase = TriggerPhase.Idle;
-                    BackOfficeVaronia.Instance.TriggerStartGame(!_pendingIsF3);
+                    BackOfficeVaronia.Instance.TriggerStartGame(_pendingIsF3);
                 }
                 else
                 {
@@ -262,7 +271,7 @@ public class DebugSceneMenu : MonoBehaviour
                 if (_countdownTimer <= 0f)
                 {
                     _triggerPhase = TriggerPhase.Idle;
-                    BackOfficeVaronia.Instance.TriggerStartGame(!_pendingIsF3);
+                    BackOfficeVaronia.Instance.TriggerStartGame(_pendingIsF3);
                 }
                 break;
         }
@@ -463,7 +472,7 @@ public class DebugSceneMenu : MonoBehaviour
             if (target != null)
                 target.SendMessage(targetMethodName, sceneName, SendMessageOptions.DontRequireReceiver);
         }
-        else
+        else if (TryLoadProjectScene == null || !TryLoadProjectScene(sceneName))
         {
             SceneManager.LoadScene(sceneName);
         }
