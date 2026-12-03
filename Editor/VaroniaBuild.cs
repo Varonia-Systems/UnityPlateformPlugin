@@ -380,7 +380,7 @@ namespace VaroniaBackOffice
 
         void SetInitialWindowSize()
         {
-            if (!this || docked || maximized) return;
+            if (!this || IsDocked() || maximized) return;
             Vector2 center = position.center;
             Rect screen = UnityEditorInternal.InternalEditorUtility.GetBoundsOfDesktopAtPoint(center);
             float width = Mathf.Min(DefaultWindowSize.x, screen.width - 24f);
@@ -388,6 +388,18 @@ namespace VaroniaBackOffice
             float x = Mathf.Clamp(center.x - width / 2f, screen.xMin + 12f, screen.xMax - width - 12f);
             float y = Mathf.Clamp(center.y - height / 2f, screen.yMin + 24f, screen.yMax - height - 24f);
             position = new Rect(x, y, width, height);
+        }
+
+        // EditorWindow.docked n'est public qu'à partir de Unity 2020.1 (internal avant).
+        bool IsDocked()
+        {
+#if UNITY_2020_1_OR_NEWER
+            return docked;
+#else
+            var prop = typeof(EditorWindow).GetProperty("docked",
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            return prop != null && prop.GetValue(this, null) is bool isDocked && isDocked;
+#endif
         }
 
         protected void OnDisable()
