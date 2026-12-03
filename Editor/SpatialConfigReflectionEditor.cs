@@ -309,11 +309,21 @@ namespace VaroniaBackOffice
 
             _savePath = SpatialBoundarySceneOverlay.ConfigPath;
 
-            if (File.Exists(_savePath))
+            // Bibliothèque de spatials préenregistrés (…/Varonia/Spatials/*.json).
+            // _savePath (NewSpatial.json) reste le fichier ACTIF lu par le runtime et l'overlay.
+            EnsureLibrary(configType);
+            ResolveActivePreset();
+
+            string loadPath = (ActivePresetPath != null && File.Exists(ActivePresetPath))
+                ? ActivePresetPath
+                : _savePath;
+            _loadPath = loadPath;
+
+            if (File.Exists(loadPath))
             {
                 try
                 {
-                    var json = File.ReadAllText(_savePath);
+                    var json = File.ReadAllText(loadPath);
                     _configObj = JsonConvert.DeserializeObject(json, configType);
                     if (_configObj == null)
                         _configObj = Activator.CreateInstance(configType);
@@ -338,10 +348,11 @@ namespace VaroniaBackOffice
         private void LoadExtraFields()
         {
             _extraFields.Clear();
-            if (!File.Exists(_savePath)) return;
+            string p = _loadPath ?? _savePath;
+            if (!File.Exists(p)) return;
             try
             {
-                var jObj  = JObject.Parse(File.ReadAllText(_savePath));
+                var jObj  = JObject.Parse(File.ReadAllText(p));
                 var known = new HashSet<string>();
                 if (_knownFields != null)
                     foreach (var f in _knownFields) known.Add(f.Name);
@@ -413,6 +424,8 @@ namespace VaroniaBackOffice
                 DrawFooter();
                 return;
             }
+
+            DrawPresetBar();
 
             DrawTabBar();
             EditorGUILayout.Space(6);
@@ -777,7 +790,23 @@ namespace VaroniaBackOffice
             foreach (var kvp in _extraFields)
                 jObj[kvp.Key] = kvp.Value;
 
-            File.WriteAllText(_savePath, jObj.ToString(Formatting.Indented));
+            string outStr = jObj.ToString(Formatting.Indented);
+            File.WriteAllText(_savePath, outStr); // fichier actif (runtime + overlay)
+
+            // Garde le preset actif synchronisé avec le fichier actif.
+            if (ActivePresetPath != null)
+            {
+                try
+                {
+                    if (!Directory.Exists(SpatialsDir)) Directory.CreateDirectory(SpatialsDir);
+                    File.WriteAllText(ActivePresetPath, outStr);
+                }
+                catch (Exception e)
+                {
+                    Debug.LogError($"[SpatialConfig Editor] Écriture preset échouée : {e.Message}");
+                }
+            }
+
             _isDirty = false;
             CaptureGhostSnapshot(); // saved state is the new ghost reference → ghosts clear
             Debug.Log($"[SpatialConfig Editor] Sauvegardé → {_savePath}");
