@@ -30,11 +30,27 @@ namespace VBO_Ultimate.Runtime.Scripts.Input
         public void AddForceLost()    { _forceLostCounter++; }
         public void RemoveForceLost() { if (_forceLostCounter > 0) _forceLostCounter--; }
 
-        private void OnEnable()  { s_active.Add(this); }
+        private void OnEnable()
+        {
+            s_active.Add(this);
+            if (weap != null && weap is CustomMQTTWeapon) weap.enabled = true;
+        }
+
+        private void OnDestroy()
+        {
+            if (weaponIndex >= 0) VaroniaWeaponRegistry.Release(weaponIndex);
+        }
         private void OnDisable()
         {
             s_active.Remove(this);
             _forceLostCounter = 0;
+            // Start ne se répète pas à la réactivation. Réserver le même slot tant
+            // que son enfant Custom existe, mais couper les événements pendant la pause.
+            if (weap != null && weap is CustomMQTTWeapon)
+            {
+                weap.enabled = false;
+                return;
+            }
             // Libère l'entrée réclamée pour qu'un futur spawn puisse la reprendre.
             if (weaponIndex >= 0) { VaroniaWeaponRegistry.Release(weaponIndex); weaponIndex = -1; }
         }
@@ -113,6 +129,37 @@ namespace VBO_Ultimate.Runtime.Scripts.Input
                 ConfigureTracker(tracker);
             else
                 BackOfficeVaronia.ReportError($"Tracker introuvable pour l'arme #{slot} ({binding.Controller}). Ajoute un enfant tracker (LinkParent = Identifier de l'arme) dans GlobalConfig.Devices.");
+
+            if (binding.Controller == Controller.Custom)
+            {
+                if (tracker == null) yield break;
+                GameObject device = null;
+                try
+                {
+                    foreach (var other in BackOfficeVaronia.Instance.config.Devices)
+                        if (other != binding && GlobalConfig.IsParent(other) && other.Identifier == binding.Identifier)
+                            throw new System.InvalidOperationException("Identifiant MQTT déjà attribué à un autre périphérique.");
+                    var profile = CustomWeaponProfile.Load(binding.CustomProfile);
+                    var state = new CustomDeviceState(profile, binding.Identifier);
+                    device = new GameObject("Custom • " + profile.name);
+                    device.SetActive(false);
+                    device.transform.SetParent(transform, false);
+                    trackerFollower = device.AddComponent<ItemTracking>();
+                    ApplyTrackerSettings();
+                    var custom = device.AddComponent<CustomMQTTWeapon>();
+                    weap = custom;
+                    custom.beginRaycast = new GameObject("BeginRaycast").transform;
+                    custom.beginRaycast.SetParent(device.transform, false);
+                    custom.Bind(slot, binding, state, trackerFollower);
+                    device.SetActive(true);
+                }
+                catch (System.Exception ex)
+                {
+                    if (device != null) Destroy(device);
+                    BackOfficeVaronia.ReportError($"Custom #{slot} ({binding.CustomProfile}) — {ex.Message}");
+                }
+                yield break;
+            }
 
             _WeaponInfo entry = VaroniaWeapon.Instance.GetWeaponById(controllerId);
 

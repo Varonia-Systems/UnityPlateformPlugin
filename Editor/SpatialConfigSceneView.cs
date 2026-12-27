@@ -12,11 +12,13 @@
 // The Varonia menu and drawing also work on editors without toolbar overlays.
 // ============================================================================
 using System;
+using System.Collections.Generic;
 using System.IO;
 using Newtonsoft.Json;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.Rendering;
+using UnityEngine.SceneManagement;
 #if UNITY_2021_2_OR_NEWER
 using UnityEditor.Overlays;
 using UnityEditor.Toolbars;
@@ -26,7 +28,7 @@ using UnityEngine.UIElements;
 namespace VaroniaBackOffice
 {
     [InitializeOnLoad]
-    internal static class SpatialBoundarySceneOverlay
+    public static class SpatialBoundarySceneOverlay
     {
         private const string MenuPath = "Varonia/Show Boundary In Scene";
         private const string PrefKey = "VBO_ShowBoundaryInScene";
@@ -41,6 +43,13 @@ namespace VaroniaBackOffice
 
         internal static event Action<bool> VisibilityChanged;
         internal static bool Enabled => EditorPrefs.GetBool(PrefKey, false);
+
+        /// <summary>World offsets shared by both contours. Play mode can use the calibrated polygon in place of the live rig.</summary>
+        public static Func<Scene, (IReadOnlyList<(Vector3 Offset, string Label)> Edit, Vector3 PlayOffset, bool UseCalibratedBoundary)> PreviewOffsets { get; set; }
+
+        /// <summary>Optional conversion of the configured boundary poses into the active scene's coordinates.</summary>
+        public static Func<Scene, Matrix4x4?> PreviewSceneTransform { get; set; }
+
         internal static string ConfigPath => Path.Combine(
             Application.persistentDataPath
                 .Replace(Application.companyName + "/" + Application.productName, "Varonia"),
@@ -159,8 +168,9 @@ namespace VaroniaBackOffice
         {
             if (Event.current.type != EventType.Repaint) return;
 
-            Spatial spatial = GetSpatial();
-            if (spatial == null || spatial.Boundaries == null) return;
+            Spatial spatial = GetSpatial() ?? (EditorApplication.isPlaying ? BackOfficeVaronia.Spatial : null);
+            Vector2 referenceSize = SpatialConfigReflectionEditor.ReferenceRectSize;
+            Matrix4x4 referencePose = SpatialConfigReflectionEditor.ReferenceRectPose;
 
             // Keep the play-area outline visible behind scene meshes and restore other tools' draw state.
             CompareFunction previousZTest = Handles.zTest;
@@ -168,7 +178,48 @@ namespace VaroniaBackOffice
             {
                 Handles.zTest = CompareFunction.Always;
                 using (new Handles.DrawingScope(Color.white, Matrix4x4.identity))
-                    DrawSpatial(spatial);
+                {
+                    Scene scene = SceneManager.GetActiveScene();
+                    var offsets = PreviewOffsets?.Invoke(scene) ?? default;
+                    float saturation = offsets.Edit != null && offsets.Edit.Count > 0 ? .5f : 1f;
+                    Matrix4x4 calibratedPose = spatial != null ? CalibratedPose(spatial) : Matrix4x4.identity;
+                    if (PreviewSceneTransform?.Invoke(scene) is Matrix4x4 sceneTransform)
+                    {
+                        referencePose = sceneTransform * referencePose;
+                        calibratedPose = sceneTransform * calibratedPose;
+                    }
+
+                    if (EditorApplication.isPlaying)
+                    {
+                        Matrix4x4 playOffset = Matrix4x4.Translate(offsets.PlayOffset);
+                        // A live rig pose is already in the current scene's coordinate frame.
+                        Matrix4x4 playPose = offsets.UseCalibratedBoundary
+                            ? playOffset * calibratedPose
+                            : LiveRigPose() ?? calibratedPose;
+                        DrawReferenceRect(referenceSize, playOffset * referencePose);
+                        DrawSpatial(spatial, playPose, saturation);
+                    }
+                    else
+                    {
+                        DrawReferenceRect(referenceSize, referencePose);
+                        DrawSpatial(spatial, calibratedPose, saturation);
+                        if (offsets.Edit != null)
+                        {
+                            foreach (var preview in offsets.Edit)
+                            {
+                                Matrix4x4 offset = Matrix4x4.Translate(preview.Offset);
+                                DrawReferenceRect(referenceSize, offset * referencePose);
+                                Matrix4x4 boundaryPose = offset * calibratedPose;
+                                DrawSpatial(spatial, boundaryPose, saturation);
+                                if (!string.IsNullOrEmpty(preview.Label))
+                                {
+                                    var origin = (Vector3)(spatial != null ? boundaryPose : offset * referencePose).GetColumn(3);
+                                    Handles.Label(origin + Vector3.up * .15f, preview.Label, EditorStyles.whiteBoldLabel);
+                                }
+                            }
+                        }
+                    }
+                }
             }
             finally
             {
@@ -176,10 +227,54 @@ namespace VaroniaBackOffice
             }
         }
 
-        private static void DrawSpatial(Spatial spatial)
+        /// <summary>Pose used by the Scene view overlay for the calibrated boundary.</summary>
+        public static bool TryGetCalibratedPose(out Matrix4x4 pose)
         {
-            Vector3    origin = PosOf(spatial);
-            Quaternion rot    = RotOf(spatial);
+            CheckDisk();
+            var spatial = GetSpatial() ?? (EditorApplication.isPlaying ? BackOfficeVaronia.Spatial : null);
+            pose = spatial != null ? CalibratedPose(spatial) : Matrix4x4.identity;
+            return spatial != null;
+        }
+
+        private static Matrix4x4 CalibratedPose(Spatial spatial) =>
+            Matrix4x4.TRS(PosOf(spatial), RotOf(spatial), Vector3.one);
+
+        private static Matrix4x4? LiveRigPose()
+        {
+            var backOffice = BackOfficeVaronia.Instance;
+            return EditorApplication.isPlaying && backOffice && backOffice.Rig
+                ? backOffice.Rig.localToWorldMatrix
+                : null;
+        }
+
+        private static Color PreviewColor(Color color, float saturation)
+        {
+            if (saturation == 1f) return color;
+
+            Color.RGBToHSV(color, out float h, out float s, out float v);
+            Color muted = Color.HSVToRGB(h, s * saturation, v);
+            muted.a = color.a;
+            return muted;
+        }
+
+        private static void DrawReferenceRect(Vector2 size, Matrix4x4 pose)
+        {
+            float halfWidth = size.x * .5f;
+            float halfDepth = size.y * .5f;
+            using (new Handles.DrawingScope(new Color(1f, 1f, 1f, .85f), pose))
+            {
+                Handles.DrawAAPolyLine(4f,
+                    new Vector3(-halfWidth, 0f, halfDepth),
+                    new Vector3(halfWidth, 0f, halfDepth),
+                    new Vector3(halfWidth, 0f, -halfDepth),
+                    new Vector3(-halfWidth, 0f, -halfDepth),
+                    new Vector3(-halfWidth, 0f, halfDepth));
+            }
+        }
+
+        private static void DrawSpatial(Spatial spatial, Matrix4x4 localToWorld, float saturation)
+        {
+            if (spatial?.Boundaries == null) return;
 
             for (int bi = 0; bi < spatial.Boundaries.Count; bi++)
             {
@@ -196,11 +291,11 @@ namespace VaroniaBackOffice
                 {
                     Vector3_ p = b.Points[i];
                     Vector3 local = (p != null) ? new Vector3(p.x, p.y, p.z) : Vector3.zero;
-                    world[i] = origin + rot * local;
+                    world[i] = localToWorld.MultiplyPoint3x4(local);
                 }
                 world[n] = world[0]; // close loop
 
-                Handles.color = col;
+                Handles.color = PreviewColor(col, saturation);
                 Handles.DrawAAPolyLine(b.MainBoundary ? 5f : 3f, world);
 
                 for (int i = 0; i < n; i++)
@@ -211,12 +306,12 @@ namespace VaroniaBackOffice
 
                 if (b.Obstacles != null)
                 {
-                    Handles.color = new Color(1f, 0.55f, 0.12f, 1f);
+                    Handles.color = PreviewColor(new Color(1f, 0.55f, 0.12f, 1f), saturation);
                     for (int oi = 0; oi < b.Obstacles.Count; oi++)
                     {
                         Obstacle_ o = b.Obstacles[oi];
                         if (o == null || o.Position == null) continue;
-                        Vector3 wp = origin + rot * new Vector3(o.Position.x, o.Position.y, o.Position.z);
+                        Vector3 wp = localToWorld.MultiplyPoint3x4(new Vector3(o.Position.x, o.Position.y, o.Position.z));
                         Handles.DrawWireDisc(wp, Vector3.up, Mathf.Max(0.1f, o.Scale * 0.3f));
                     }
                 }

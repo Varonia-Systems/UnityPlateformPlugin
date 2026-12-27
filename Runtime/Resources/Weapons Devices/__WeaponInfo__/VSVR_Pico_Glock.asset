@@ -14,7 +14,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: VboBase.Runtime::_WeaponInfo
   ModelId: 417
   DisplayNameModel: PICO MQTT GLOCK
-  postionOffset: {x: -0.2, y: 0.01, z: 0.04}
+  postionOffset: {x: -0.22544144, y: 0.01, z: 0.024102421}
   rotationOffset: {x: 270, y: 148, z: 0}
   prefabWeapon: {fileID: 7472680712364335062, guid: a7ff9e07c7333784893f775f5663cdbd, type: 3}
   postionOffset_openxr: {x: 0, y: 0, z: 0}

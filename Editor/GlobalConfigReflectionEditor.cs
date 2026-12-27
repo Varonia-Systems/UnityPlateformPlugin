@@ -9,7 +9,7 @@ using UnityEngine;
 
 namespace VaroniaBackOffice
 {
-    public class GlobalConfigReflectionEditor : EditorWindow
+    public partial class GlobalConfigReflectionEditor : EditorWindow
     {
         // ─── State ────────────────────────────────────────────────────────────────
         private object      _configObj;
@@ -80,7 +80,12 @@ namespace VaroniaBackOffice
             stylesBuilt = false;
             Refresh();
         }
-        private void OnFocus() => Refresh();
+        private void OnFocus()
+        {
+            // Le bouton Dossier du profil quitte Unity momentanément.
+            ClearPreviewCache();
+            if (!_isDirty) Refresh();
+        }
 
         // ── Texture helpers ──────────────────────────────────────────────────────
 
@@ -890,6 +895,8 @@ namespace VaroniaBackOffice
                     toRemove = i;
 
                 EditorGUILayout.EndHorizontal();
+
+                if (entry.Controller == Controller.Custom) DrawCustomProfile(entry);
 
                 // Bordure bleue (encadré) autour de la ligne d'un Tracker (60), volontairement translucide.
                 if (isTracker && Event.current.type == EventType.Repaint)

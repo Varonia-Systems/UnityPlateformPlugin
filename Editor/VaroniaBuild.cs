@@ -90,12 +90,14 @@ namespace VaroniaBackOffice
 
     public static class PipelineTimings
     {
+        public static readonly Stopwatch DlcTimer   = new Stopwatch();
         public static readonly Stopwatch BuildTimer = new Stopwatch();
         public static readonly Stopwatch ZipTimer   = new Stopwatch();
         public static readonly Stopwatch CopyTimer  = new Stopwatch();
 
         public static void ResetAll()
         {
+            DlcTimer.Reset();
             BuildTimer.Reset();
             ZipTimer.Reset();
             CopyTimer.Reset();
@@ -236,7 +238,7 @@ namespace VaroniaBackOffice
     //  VaroniaBuild — fenêtre principale
     // ═════════════════════════════════════════════════════════════════════════
 
-    public class VaroniaBuild : EditorWindow
+    public partial class VaroniaBuild : EditorWindow
     {
         // ─── State ────────────────────────────────────────────────────────────────
         [SerializeField] public bool   BetaVersion   = false;
@@ -904,6 +906,8 @@ namespace VaroniaBackOffice
                 showAdvancedOptions = EditorGUILayout.Foldout(showAdvancedOptions, "Advanced Options", true);
                 if (showAdvancedOptions) DrawAdvancedOptions(activeTarget, outputDirectory);
             }, colTextMuted);
+
+            DrawDlcCard();
         }
 
         void DrawReleaseNotes(string gameId, float changelogHeight)
@@ -1496,6 +1500,8 @@ namespace VaroniaBackOffice
             public WindowsBuildShortcut[] Shortcuts;
             public BuildTarget Target;
             public string[] Scenes;
+            public VaroniaDlcState[] Dlcs;
+            public bool ProjectHasDlcs;
 
             public string ServerVersion => Version + (Beta ? "_BETA" : Lts ? "_LTS" : "");
             public string GameArchive => Path.Combine(Directory, VaroniaBuildArtifacts.GameArchive);
@@ -1526,6 +1532,7 @@ namespace VaroniaBackOffice
 
                 var job = CreateBuildJob(window, gameId, install, serial);
                 if (!job.Build && !job.Zip && !job.Copy) return;
+                SelectDlcs(job, window);
                 await Task.Run(() => CheckBuildInputs(job));
 
                 if (!EditorUtility.DisplayDialog("Varonia Build", BuildSummary(job), "Start", "Cancel"))
@@ -1545,6 +1552,12 @@ namespace VaroniaBackOffice
                 {
                     step = "Windows Shortcuts";
                     await Task.Run(() => VaroniaBuildShortcut.Prepare(job.Directory, job.ProductName, job.Shortcuts, !job.Build));
+                }
+
+                if (job.Dlcs.Any(dlc => !dlc.UpToDate))
+                {
+                    step = "DLC";
+                    await BuildDlcs(job);
                 }
 
                 if (job.Build)
@@ -1581,10 +1594,20 @@ namespace VaroniaBackOffice
                     await WriteBuildMetadata(job);
                 }
 
+                if (job.ProjectHasDlcs && (job.Build || job.Zip))
+                {
+                    step = "DLC";
+                    CheckGameAccepts(job);
+                    Buildwindows.SetState("DLC", "Copying the DLCs beside the game…", 0f, true);
+                    Buildwindows.ShowWindow();
+                    await Task.Run(() => InstallDlcs(job));
+                }
+
                 if (job.Zip)
                 {
                     step = "Zip";
                     await ZipCore(job);
+                    if (job.Dlcs.Length > 0) await ZipDlcs(job);
                 }
 
                 if (job.Copy)
@@ -1596,6 +1619,10 @@ namespace VaroniaBackOffice
                 PlaySuccess();
                 ShowSuccessReport();
             }
+            catch (OperationCanceledException) when (step == "DLC")
+            {
+                UnityEngine.Debug.Log("[VaroniaBuild] DLC build canceled.");
+            }
             catch (Exception e)
             {
                 OnPipelineFault(step, e);
@@ -1605,6 +1632,7 @@ namespace VaroniaBackOffice
             }
             finally
             {
+                PipelineTimings.DlcTimer.Stop();
                 PipelineTimings.BuildTimer.Stop();
                 PipelineTimings.ZipTimer.Stop();
                 PipelineTimings.CopyTimer.Stop();
@@ -1730,13 +1758,14 @@ namespace VaroniaBackOffice
         static string BuildSummary(BuildJob job)
         {
             var steps = new List<string>();
+            if (job.Dlcs.Any(dlc => !dlc.UpToDate)) steps.Add("DLC");
             if (job.Build) steps.Add("Build");
             if (job.Zip) steps.Add("Zip");
             if (job.Copy) steps.Add("Copy to Server");
             if (job.Install) steps.Add(string.IsNullOrEmpty(job.LaunchSerial) ? "Install APK" : "Install & Run");
             string firstScene = job.Build ? "\nStartup scene: " + Path.GetFileNameWithoutExtension(job.Scenes[0]) : "";
             string server = job.Copy ? "\nServer destination: " + Path.Combine(job.ServerRoot, job.GameId, job.ServerVersion) : "";
-            return $"Steps: {string.Join(" → ", steps)}\nTarget: {job.Target}\nFolder: {job.Directory}{firstScene}{server}";
+            return $"Steps: {string.Join(" → ", steps)}\nTarget: {job.Target}\nFolder: {job.Directory}{firstScene}{server}{DlcSummary(job)}";
         }
 
         internal static void RecordBuildReport(BuildReport report)
@@ -1902,7 +1931,7 @@ namespace VaroniaBackOffice
                 }
 
                 return VaroniaBuildArtifacts.Publish(job.ServerRoot, job.GameId, job.ServerVersion,
-                    job.KeepSameDayBuilds, job.GameArchive, contentArchive);
+                    job.KeepSameDayBuilds, job.GameArchive, contentArchive, VaroniaBuildArtifacts.DlcArchivesOf(job.GameArchive));
             });
 
             PipelineTimings.CopyTimer.Stop();
@@ -1940,6 +1969,7 @@ namespace VaroniaBackOffice
                     $"-x!\"{VaroniaBuildArtifacts.PackagingFolder}\" " +
                     $"-x!\"{job.ProductName}_BackUpThisFolder_ButDontShipItWithYourGame\" " +
                     $"-x!\"{job.ProductName}_BurstDebugInformation_DoNotShip\"";
+                if (job.ProjectHasDlcs) exclusions += $" -x!\"{VaroniaDlcFormat.Folder}\" -x!\"{VaroniaDlcFormat.Archive("*")}\"";
                 await RunZip(job.SevenZipPath, job.Directory, $"a -tzip -bsp1 -bso0 \"{game}\" * {exclusions}",
                     job.HasContent ? 0.47f : 0f, 0.9f, "Compressing Game.zip…");
                 await RunZip(job.SevenZipPath, job.Directory, $"t -bso0 \"{game}\"",
@@ -2570,11 +2600,13 @@ namespace VaroniaBackOffice
             var zt = PipelineTimings.ZipTimer;
             var ct = PipelineTimings.CopyTimer;
 
+            var dt = PipelineTimings.DlcTimer;
+            if (dt.ElapsedMilliseconds > 0) DrawTimingRow("🧩  DLC", PipelineTimings.Format(dt));
             if (bt.ElapsedMilliseconds > 0) DrawTimingRow("🛠️  Build", PipelineTimings.Format(bt));
             if (zt.ElapsedMilliseconds > 0) DrawTimingRow("📦  Zip",   PipelineTimings.Format(zt));
             if (ct.ElapsedMilliseconds > 0) DrawTimingRow("📤  Copy",  PipelineTimings.Format(ct));
 
-            long totalMs = bt.ElapsedMilliseconds + zt.ElapsedMilliseconds + ct.ElapsedMilliseconds;
+            long totalMs = dt.ElapsedMilliseconds + bt.ElapsedMilliseconds + zt.ElapsedMilliseconds + ct.ElapsedMilliseconds;
             var totalTs = TimeSpan.FromMilliseconds(totalMs);
             string totalStr = totalTs.TotalMinutes >= 1 ? $"{(int)totalTs.TotalMinutes}m {totalTs.Seconds}s" : $"{totalTs.Seconds}.{totalTs.Milliseconds / 100}s";
 

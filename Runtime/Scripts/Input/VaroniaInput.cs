@@ -246,7 +246,7 @@ namespace VaroniaBackOffice
     /// Chaque arme possède son propre index (0-based), ses propres états de boutons,
     /// et son propre VaroniaDevice dans le New Input System.
     /// </summary>
-    public class VaroniaInput : MonoBehaviour
+    public partial class VaroniaInput : MonoBehaviour
     {
         // ── Singleton ────────────────────────────────────────────────────────
 
@@ -280,6 +280,7 @@ namespace VaroniaBackOffice
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetStatics()
         {
+            Custom.Clear();
             Instance    = null;
             WeaponCount = 1;
 

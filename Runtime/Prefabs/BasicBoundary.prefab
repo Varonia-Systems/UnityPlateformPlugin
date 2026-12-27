@@ -47,4 +47,3 @@ MonoBehaviour:
   lineMaterial: {fileID: 0}
   lineWidth: 0.05
   yOffset: 0.32
-  usePointY: 0

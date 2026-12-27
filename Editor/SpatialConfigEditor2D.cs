@@ -53,9 +53,48 @@ namespace VaroniaBackOffice
         private Vector2      _inspScroll;
 
         // Reference rectangle (background visual aid)
-        private bool  _showRect = true;
-        private float _rectW    = 7f;    // meters along X
-        private float _rectH    = 5.5f;  // meters along Z
+        private bool _showRect = true;
+        private const string ReferenceRectWidthPref = "VBO_ReferenceRectWidth";
+        private const string ReferenceRectDepthPref = "VBO_ReferenceRectDepth";
+        private const string ReferenceRectSyncX = "VBO_ReferenceRectSyncX";
+        private const string ReferenceRectSyncY = "VBO_ReferenceRectSyncY";
+        private const string ReferenceRectSyncZ = "VBO_ReferenceRectSyncZ";
+        private const string ReferenceRectSyncYaw = "VBO_ReferenceRectSyncYaw";
+
+        internal static Vector2 ReferenceRectSize
+        {
+            get => new Vector2(EditorPrefs.GetFloat(ReferenceRectWidthPref, 7f),
+                               EditorPrefs.GetFloat(ReferenceRectDepthPref, 5.5f));
+            private set
+            {
+                EditorPrefs.SetFloat(ReferenceRectWidthPref, value.x);
+                EditorPrefs.SetFloat(ReferenceRectDepthPref, value.y);
+                SpatialBoundarySceneOverlay.RequestRepaint();
+            }
+        }
+
+        private static (Vector3 Position, float Yaw) ReferenceRectSync
+        {
+            get => (new Vector3(EditorPrefs.GetFloat(ReferenceRectSyncX), EditorPrefs.GetFloat(ReferenceRectSyncY),
+                                EditorPrefs.GetFloat(ReferenceRectSyncZ)), EditorPrefs.GetFloat(ReferenceRectSyncYaw));
+            set
+            {
+                EditorPrefs.SetFloat(ReferenceRectSyncX, value.Position.x);
+                EditorPrefs.SetFloat(ReferenceRectSyncY, value.Position.y);
+                EditorPrefs.SetFloat(ReferenceRectSyncZ, value.Position.z);
+                EditorPrefs.SetFloat(ReferenceRectSyncYaw, value.Yaw);
+                SpatialBoundarySceneOverlay.RequestRepaint();
+            }
+        }
+
+        internal static Matrix4x4 ReferenceRectPose
+        {
+            get
+            {
+                var (position, yaw) = ReferenceRectSync;
+                return Matrix4x4.TRS(position, Quaternion.Euler(0f, yaw, 0f), Vector3.one);
+            }
+        }
 
         // Ghost points: snapshot of the LAST SAVED boundary positions (LOCAL XZ).
         // While there are unsaved edits, any point that has moved since the
@@ -178,13 +217,18 @@ namespace VaroniaBackOffice
 
             // ── Reference rect ──
             _showRect = GUILayout.Toggle(_showRect, " Rect", EditorStyles.toolbarButton, GUILayout.Width(54));
-            GUI.enabled = _showRect;
-            GUILayout.Label("W", EditorStyles.miniLabel, GUILayout.Width(14));
-            _rectW = Mathf.Max(0.1f, EditorGUILayout.FloatField(_rectW, GUILayout.Width(46)));
-            GUILayout.Label("H", EditorStyles.miniLabel, GUILayout.Width(14));
-            _rectH = Mathf.Max(0.1f, EditorGUILayout.FloatField(_rectH, GUILayout.Width(46)));
-            GUILayout.Label("m", EditorStyles.miniLabel, GUILayout.Width(14));
-            GUI.enabled = true;
+            using (new EditorGUI.DisabledScope(!_showRect))
+            {
+                var size = ReferenceRectSize;
+                EditorGUI.BeginChangeCheck();
+                GUILayout.Label("W", EditorStyles.miniLabel, GUILayout.Width(14));
+                size.x = Mathf.Max(0.1f, EditorGUILayout.FloatField(size.x, GUILayout.Width(46)));
+                GUILayout.Label("H", EditorStyles.miniLabel, GUILayout.Width(14));
+                size.y = Mathf.Max(0.1f, EditorGUILayout.FloatField(size.y, GUILayout.Width(46)));
+                GUILayout.Label("m", EditorStyles.miniLabel, GUILayout.Width(14));
+                if (EditorGUI.EndChangeCheck())
+                    ReferenceRectSize = size;
+            }
 
             GUILayout.Space(12);
 
@@ -315,12 +359,20 @@ namespace VaroniaBackOffice
 
         private void DrawReferenceRect(Rect rect)
         {
-            float hw = _rectW * 0.5f;
-            float hh = _rectH * 0.5f;
-            Vector2 tl = WorldToScreen(new Vector2(-hw, +hh));
-            Vector2 tr = WorldToScreen(new Vector2(+hw, +hh));
-            Vector2 br = WorldToScreen(new Vector2(+hw, -hh));
-            Vector2 bl = WorldToScreen(new Vector2(-hw, -hh));
+            Vector2 size = ReferenceRectSize;
+            float hw = size.x * 0.5f;
+            float hh = size.y * 0.5f;
+            Matrix4x4 pose = ReferenceRectPose;
+            Vector2 Corner(float x, float z)
+            {
+                Vector3 world = pose.MultiplyPoint3x4(new Vector3(x, 0f, z));
+                return WorldToScreen(new Vector2(world.x, world.z));
+            }
+
+            Vector2 tl = Corner(-hw, +hh);
+            Vector2 tr = Corner(+hw, +hh);
+            Vector2 br = Corner(+hw, -hh);
+            Vector2 bl = Corner(-hw, -hh);
 
             Handles.BeginGUI();
             Handles.color = new Color(1f, 1f, 1f, 0.85f);
@@ -338,7 +390,7 @@ namespace VaroniaBackOffice
                     normal   = { textColor = new Color(1f, 1f, 1f, 0.9f) },
                 };
                 GUI.Label(new Rect(tr.x + 4f, tr.y + 2f, 80f, 12f),
-                    $"{_rectW:0.##} × {_rectH:0.##} m", lbl);
+                    $"{size.x:0.##} × {size.y:0.##} m", lbl);
             }
         }
 
@@ -1311,6 +1363,16 @@ namespace VaroniaBackOffice
             GUILayout.FlexibleSpace();
             GUILayout.Space(8);
             EditorGUILayout.EndHorizontal();
+
+            GUILayout.BeginVertical(EditorStyles.helpBox);
+            GUILayout.Label("Sync du rectangle", EditorStyles.boldLabel);
+            var (position, yaw) = ReferenceRectSync;
+            EditorGUI.BeginChangeCheck();
+            position = EditorGUILayout.Vector3Field("Position (m)", position);
+            yaw = EditorGUILayout.FloatField("Rotation Y (°)", yaw);
+            if (EditorGUI.EndChangeCheck())
+                ReferenceRectSync = (position, yaw);
+            GUILayout.EndVertical();
 
             // ── Add buttons ──
             EditorGUILayout.BeginHorizontal();

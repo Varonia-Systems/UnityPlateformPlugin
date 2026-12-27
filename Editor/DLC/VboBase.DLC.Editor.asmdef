@@ -1,0 +1,32 @@
+{
+    "name": "VboBase.DLC.Editor",
+    "rootNamespace": "",
+    "references": [
+        "VboBase.Runtime",
+        "VboBase.Editor",
+        "VboBase.DLC",
+        "Unity.Addressables",
+        "Unity.Addressables.Editor",
+        "Unity.ResourceManager",
+        "Unity.ScriptableBuildPipeline.Editor"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [
+        "VBO_DLC"
+    ],
+    "versionDefines": [
+        {
+            "name": "com.unity.addressables",
+            "expression": "2.0.0",
+            "define": "VBO_DLC"
+        }
+    ],
+    "noEngineReferences": false
+}

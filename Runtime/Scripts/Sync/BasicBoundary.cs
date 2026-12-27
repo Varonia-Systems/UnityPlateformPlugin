@@ -17,11 +17,8 @@ namespace VaroniaBackOffice
         [Tooltip("Épaisseur des lignes en unités monde.")]
         [SerializeField] private float lineWidth = 0.05f;
 
-        [Tooltip("Décalage Y des lignes par rapport au sol (0.32 = 2 cm de garde + 30 cm de relevage par défaut).")]
+        [Tooltip("Décalage Y des lignes par rapport à la coordonnée Y des points (0.32 = 2 cm de garde + 30 cm de relevage par défaut).")]
         [SerializeField] private float yOffset = 0.32f;
-
-        [Tooltip("Utiliser la coordonnée Y des points (sinon tout est aplati à yOffset).")]
-        [SerializeField] private bool usePointY = false;
 
         // ─── Private ──────────────────────────────────────────────────────────────
 
@@ -103,8 +100,7 @@ namespace VaroniaBackOffice
             for (int i = 0; i < boundary.Points.Count; i++)
             {
                 var p = boundary.Points[i];
-                float y = usePointY ? p.y + yOffset : yOffset;
-                lr.SetPosition(i, new Vector3(p.x, y, p.z));
+                lr.SetPosition(i, new Vector3(p.x, p.y + yOffset, p.z));
             }
         }
 

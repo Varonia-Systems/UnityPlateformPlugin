@@ -4,6 +4,9 @@ using Newtonsoft.Json.Linq;
 using UnityEngine;
 using UnityEngine.Serialization;
 using UnityEngine.XR;
+#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
+using System.Runtime.InteropServices;
+#endif
 #if STEAMVR_ENABLED
 using Valve.VR;
 #endif
@@ -37,6 +40,7 @@ namespace VaroniaBackOffice
         VORTEX_WEAPON_FOCUS = 501,
 
         HMD = 777,
+        Custom = 900,
     }
 
 
@@ -54,6 +58,11 @@ namespace VaroniaBackOffice
 
         /// <summary> Identifiant du contrôleur / modèle d'arme. </summary>
         public Controller Controller = Controller.Unknown;
+
+        [Tooltip("Dossier du profil dans CustomWeapons, sans chemin ni extension.")]
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string CustomProfile;
+        public bool ShouldSerializeCustomProfile() => Controller == Controller.Custom && !string.IsNullOrEmpty(CustomProfile);
 
         /// <summary>
         /// Identifiant unique du device : adresse MAC (abonnement MQTT) OU serial de tracking
@@ -309,19 +318,57 @@ namespace VaroniaBackOffice
         private static bool IsPulsarServerRunning()
         {
 #if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
+            // IL2CPP n'implémente pas System.Diagnostics.Process.GetProcessesByName.
+            const uint snapshotProcesses = 0x00000002;
+            var snapshot = CreateToolhelp32Snapshot(snapshotProcesses, 0);
+            if (snapshot == new System.IntPtr(-1)) return false;
+
             try
             {
-                // GetProcessesByName veut le nom SANS l'extension ".exe".
-                var procs = System.Diagnostics.Process.GetProcessesByName("PulsarServer");
-                bool running = procs.Length > 0;
-                foreach (var p in procs) p.Dispose();
-                return running;
+                var entry = new ProcessEntry { Size = (uint)Marshal.SizeOf(typeof(ProcessEntry)) };
+                for (bool found = Process32FirstW(snapshot, ref entry); found; found = Process32NextW(snapshot, ref entry))
+                {
+                    if (string.Equals(entry.ExecutableName, "PulsarServer.exe", System.StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
             }
-            catch { return false; }
-#else
-            return false;
+            finally
+            {
+                CloseHandle(snapshot);
+            }
 #endif
+            return false;
         }
+
+#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct ProcessEntry
+        {
+            public uint Size;
+            public uint Usage;
+            public uint ProcessId;
+            public System.UIntPtr DefaultHeapId;
+            public uint ModuleId;
+            public uint ThreadCount;
+            public uint ParentProcessId;
+            public int BasePriority;
+            public uint Flags;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+            public string ExecutableName;
+        }
+
+        [DllImport("kernel32.dll", ExactSpelling = true)]
+        private static extern System.IntPtr CreateToolhelp32Snapshot(uint flags, uint processId);
+
+        [DllImport("kernel32.dll", ExactSpelling = true)]
+        private static extern bool Process32FirstW(System.IntPtr snapshot, ref ProcessEntry entry);
+
+        [DllImport("kernel32.dll", ExactSpelling = true)]
+        private static extern bool Process32NextW(System.IntPtr snapshot, ref ProcessEntry entry);
+
+        [DllImport("kernel32.dll", ExactSpelling = true)]
+        private static extern bool CloseHandle(System.IntPtr handle);
+#endif
 
         private static bool ContainsPulsar(string s) =>
             !string.IsNullOrEmpty(s) && s.IndexOf("pulsar", System.StringComparison.OrdinalIgnoreCase) >= 0;

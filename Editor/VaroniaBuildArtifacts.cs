@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.IO.Compression;
@@ -94,8 +95,102 @@ namespace VaroniaBackOffice
             }
         }
 
+        // ─── DLC ─────────────────────────────────────────────────────────────────
+
+        private static bool IsDlcArchiveName(string name) =>
+            name.StartsWith(VaroniaDlcFormat.ArchivePrefix, StringComparison.OrdinalIgnoreCase) && name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>The archive holds this construction of the DLC, with all its files.</summary>
+        internal static bool IsDlcArchive(string path, string id, string buildId)
+        {
+            if (!File.Exists(path)) return false;
+            try
+            {
+                using (var file = File.OpenRead(path))
+                using (var archive = new ZipArchive(file, ZipArchiveMode.Read))
+                {
+                    var sizes = archive.Entries.ToDictionary(e => e.FullName.Replace('\\', '/'), e => e.Length, StringComparer.OrdinalIgnoreCase);
+                    string folder = VaroniaDlcFormat.Folder + "/" + id + "/";
+                    var entry = archive.Entries.FirstOrDefault(e => e.FullName.Replace('\\', '/') == folder + VaroniaDlcFormat.ManifestFile);
+                    if (entry == null) return false;
+                    using (var reader = new StreamReader(entry.Open()))
+                    {
+                        var manifest = JsonUtility.FromJson<VaroniaDlcManifest>(reader.ReadToEnd());
+                        return manifest.BuildId == buildId && manifest.Files.All(f => sizes.TryGetValue(folder + f.Name, out long size) && size == f.Size);
+                    }
+                }
+            }
+            catch (InvalidDataException)
+            {
+                return false;
+            }
+        }
+
+        /// <summary>The DLC archives listed in the version.json of Game.zip. They must be beside it and unchanged.</summary>
+        internal static List<string> DlcArchivesOf(string gameArchive)
+        {
+            var archives = new List<string>();
+            using (var file = File.OpenRead(gameArchive))
+            using (var game = new ZipArchive(file, ZipArchiveMode.Read))
+            {
+                var version = game.GetEntry("version.json");
+                if (version == null) return archives;
+                using (var reader = new StreamReader(version.Open()))
+                {
+                    var listed = JObject.Parse(reader.ReadToEnd())["DLC"] as JArray;
+                    if (listed == null) return archives;
+                    foreach (var dlc in listed)
+                    {
+                        string id = (string)dlc["Id"], path = Path.Combine(Path.GetDirectoryName(gameArchive), VaroniaDlcFormat.Archive(id));
+                        if (!IsDlcArchive(path, id, (string)dlc["BuildId"]))
+                            throw new InvalidDataException($"{Path.GetFileName(path)} is missing or does not go with this Game.zip. Enable Zip to pack them again.");
+                        archives.Add(path);
+                    }
+                }
+            }
+            return archives;
+        }
+
+        private static VaroniaDlcManifest ReadDlcFolder(string folder)
+        {
+            string path = Path.Combine(folder, VaroniaDlcFormat.ManifestFile);
+            return File.Exists(path) ? JsonUtility.FromJson<VaroniaDlcManifest>(File.ReadAllText(path)) : null;
+        }
+
+        internal static void InstallDlcFolder(string source, string destination)
+        {
+            var wanted = ReadDlcFolder(source);
+            if (Directory.Exists(destination))
+            {
+                var installed = ReadDlcFolder(destination);
+                if (installed != null && installed.BuildId == wanted.BuildId && wanted.Files.All(f =>
+                    File.Exists(Path.Combine(destination, f.Name)) && new FileInfo(Path.Combine(destination, f.Name)).Length == f.Size)) return;
+                Directory.Delete(destination, true);
+            }
+
+            Directory.CreateDirectory(destination);
+            foreach (var file in wanted.Files) File.Copy(Path.Combine(source, file.Name), Path.Combine(destination, file.Name));
+            // Last: an interrupted copy has no manifest, and the game ignores it
+            File.Copy(Path.Combine(source, VaroniaDlcFormat.ManifestFile), Path.Combine(destination, VaroniaDlcFormat.ManifestFile));
+        }
+
+        /// <summary>Removes from the build folder the DLCs that are not delivered this time. Only those made by the builder.</summary>
+        internal static void RemoveOtherDlcs(string buildDirectory, string[] delivered)
+        {
+            string root = Path.Combine(buildDirectory, VaroniaDlcFormat.Folder);
+            if (!Directory.Exists(root)) return;
+            foreach (string folder in Directory.GetDirectories(root))
+            {
+                string id = Path.GetFileName(folder);
+                if (delivered.Contains(id, StringComparer.OrdinalIgnoreCase) || !File.Exists(Path.Combine(folder, VaroniaDlcFormat.ManifestFile))) continue;
+                Directory.Delete(folder, true);
+                string archive = Path.Combine(buildDirectory, VaroniaDlcFormat.Archive(id));
+                if (File.Exists(archive)) File.Delete(archive);
+            }
+        }
+
         internal static string Publish(string serverRoot, string gameId, string versionName, bool keepSameDayBuilds,
-            string gameArchive, string contentArchive)
+            string gameArchive, string contentArchive, IReadOnlyList<string> dlcArchives)
         {
             // The holding area and destination are on the same share, so a directory rename
             // publishes a complete version without streaming files into the final directory.
@@ -117,6 +212,8 @@ namespace VaroniaBackOffice
                     ValidateGameArchive(stagedGame, gameId);
                     if (contentArchive != null)
                         File.Copy(contentArchive, Path.Combine(staging, ContentArchive));
+                    foreach (string dlc in dlcArchives)
+                        File.Copy(dlc, Path.Combine(staging, Path.GetFileName(dlc)));
 
                     string destination = GetDestination(gameDirectory, versionName, keepSameDayBuilds);
                     if (!Directory.Exists(destination))
@@ -129,7 +226,8 @@ namespace VaroniaBackOffice
                     if (Directory.EnumerateFileSystemEntries(destination).Any(path =>
                         Directory.Exists(path) ||
                         !(Path.GetFileName(path).Equals(GameArchive, StringComparison.OrdinalIgnoreCase) ||
-                          Path.GetFileName(path).Equals(ContentArchive, StringComparison.OrdinalIgnoreCase))))
+                          Path.GetFileName(path).Equals(ContentArchive, StringComparison.OrdinalIgnoreCase) ||
+                          IsDlcArchiveName(Path.GetFileName(path)))))
                     {
                         throw new IOException("The server folder contains other files: " + destination);
                     }

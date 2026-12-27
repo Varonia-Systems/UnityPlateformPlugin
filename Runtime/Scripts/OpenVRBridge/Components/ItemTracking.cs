@@ -129,8 +129,8 @@ namespace VaroniaBackOffice
         //  PRIVÉ — Commun
         // ─────────────────────────────────────────────
 
-        private Vector3 _lastPosition    = Vector3.zero;
-        private int     _frozenFrameCount = 0;
+        private Vector3? _lastPosition = Vector3.zero;
+        private int _frozenFrameCount = 0;
 
         // ─────────────────────────────────────────────
         //  ANTI-CRASH
@@ -330,21 +330,7 @@ namespace VaroniaBackOffice
             Quaternion rawRot = mat.rotation;
             targetT.localPosition = rawPos + (rawRot * positionOffset);
             targetT.localRotation = rawRot * Quaternion.Euler(rotationOffset);
-           
-            
-            
-            
-            if (rawPos == _lastPosition)
-            {
-                _frozenFrameCount++;
-                if (_frozenFrameCount >= 3) SetTrackingState(false);
-            }
-            else
-            {
-                _frozenFrameCount = 0;
-                SetTrackingState(true);
-            }
-            _lastPosition = rawPos;
+            UpdateTrackingFromPosition(rawPos);
         }
 #endif
 
@@ -373,7 +359,7 @@ namespace VaroniaBackOffice
 #if ENABLE_INPUT_SYSTEM
         void TryBindOpenXRDevice()
         {
-
+            ResetPositionHistory();
             _openXRBound  = false;
             _openXRDevice = null;
 
@@ -512,6 +498,7 @@ namespace VaroniaBackOffice
         {
             if (!TryReadTrackedPose(_openXRDevice as TrackedDevice, out Vector3 pos, out Quaternion rot))
             {
+                ResetPositionHistory();
                 SetTrackingState(false);
                 return;
             }
@@ -519,8 +506,7 @@ namespace VaroniaBackOffice
             Transform targetT = (applyToParent && transform.parent != null) ? transform.parent : transform;
             targetT.localPosition = pos + (rot * positionOffset);
             targetT.localRotation = rot * Quaternion.Euler(rotationOffset);
-            // A motionless gun can still have a valid tracked pose.
-            SetTrackingState(true);
+            UpdateTrackingFromPosition(pos);
         }
 #endif
 
@@ -556,6 +542,30 @@ namespace VaroniaBackOffice
             _selectedOpenXRProduct = "";
 #endif
             SetTrackingState(false);
+        }
+
+        private void ResetPositionHistory()
+        {
+            _lastPosition = null;
+            _frozenFrameCount = 0;
+        }
+
+        private void UpdateTrackingFromPosition(Vector3 rawPos)
+        {
+            // Comparer la position brute : la rotation peut continuer pendant une perte de position.
+            bool unchanged = _lastPosition.HasValue && rawPos == _lastPosition.Value;
+            _lastPosition = rawPos;
+
+            if (unchanged)
+            {
+                _frozenFrameCount++;
+                if (_frozenFrameCount >= 3) SetTrackingState(false);
+            }
+            else
+            {
+                _frozenFrameCount = 0;
+                SetTrackingState(true);
+            }
         }
 
         private void SetTrackingState(bool newState)
