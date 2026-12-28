@@ -245,7 +245,8 @@ namespace VaroniaBackOffice
                     if (await Task.Run(() => VaroniaBuildArtifacts.IsDlcArchive(archive, dlc.Id, dlc.BuildId))) continue;
 
                     await RunZip(job.SevenZipPath, dlc.Root, $"a -tzip -bsp1 -bso0 \"{staged}\" \"{VaroniaDlcFormat.Folder}\\{dlc.Id}\"", 0f, 0.85f, $"Compressing {name}…");
-                    await RunZip(job.SevenZipPath, dlc.Root, $"t -bso0 \"{staged}\"", 0.85f, 1f, $"Verifying {name}…");
+                    if (job.VerifyZip)
+                        await RunZip(job.SevenZipPath, dlc.Root, $"t -bso0 \"{staged}\"", 0.85f, 1f, $"Verifying {name}…");
                     await Task.Run(() =>
                     {
                         if (!VaroniaBuildArtifacts.IsDlcArchive(staged, dlc.Id, dlc.BuildId)) throw new InvalidDataException(name + " is incomplete.");

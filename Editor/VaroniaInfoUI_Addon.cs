@@ -313,6 +313,13 @@ namespace VaroniaBackOffice
                 DrawPathRow("Ortho Source",   ref _orthoSourcePath,   isFolder: true,  tooltip: "Path to the orthographic views");
                 EditorGUILayout.Space(3);
                 DrawPathRow("7-Zip",          ref _7ZipPath,          isFolder: false, isFile: true);
+                EditorGUILayout.Space(3);
+                EditorGUI.BeginChangeCheck();
+                bool verifyZip = EditorGUILayout.ToggleLeft(
+                    new GUIContent("Vérifier les zips après compression",
+                        "7-Zip relit entièrement Game.zip et les zips de DLC juste après leur création. Décocher pour gagner du temps. Appliqué tout de suite."),
+                    VaroniaBuildArtifacts.VerifyZip, fieldLabelStyle);
+                if (EditorGUI.EndChangeCheck()) VaroniaBuildArtifacts.VerifyZip = verifyZip;
             }, colWarn);
 
             EditorGUILayout.Space(8);

@@ -1496,7 +1496,7 @@ namespace VaroniaBackOffice
         {
             public string GameId, Directory, ProductName, PlayerPath, SevenZipPath, ContentRoot, ContentDirectory, ServerRoot;
             public string Changelog, Version, LaunchSerial;
-            public bool Build, Zip, Copy, Install, KeepSameDayBuilds, Beta, Lts, HasContent;
+            public bool Build, Zip, VerifyZip, Copy, Install, KeepSameDayBuilds, Beta, Lts, HasContent;
             public WindowsBuildShortcut[] Shortcuts;
             public BuildTarget Target;
             public string[] Scenes;
@@ -1676,6 +1676,7 @@ namespace VaroniaBackOffice
                 Target = target,
                 Build = install || window.BuildEnabled,
                 Zip = !install && window.ZipBuild,
+                VerifyZip = VaroniaBuildArtifacts.VerifyZip,
                 Copy = !install && window.CopyToServer,
                 Install = install,
                 LaunchSerial = serial,
@@ -1760,7 +1761,7 @@ namespace VaroniaBackOffice
             var steps = new List<string>();
             if (job.Dlcs.Any(dlc => !dlc.UpToDate)) steps.Add("DLC");
             if (job.Build) steps.Add("Build");
-            if (job.Zip) steps.Add("Zip");
+            if (job.Zip) steps.Add(job.VerifyZip ? "Zip" : "Zip (not verified)");
             if (job.Copy) steps.Add("Copy to Server");
             if (job.Install) steps.Add(string.IsNullOrEmpty(job.LaunchSerial) ? "Install APK" : "Install & Run");
             string firstScene = job.Build ? "\nStartup scene: " + Path.GetFileNameWithoutExtension(job.Scenes[0]) : "";
@@ -1972,8 +1973,9 @@ namespace VaroniaBackOffice
                 if (job.ProjectHasDlcs) exclusions += $" -x!\"{VaroniaDlcFormat.Folder}\" -x!\"{VaroniaDlcFormat.Archive("*")}\"";
                 await RunZip(job.SevenZipPath, job.Directory, $"a -tzip -bsp1 -bso0 \"{game}\" * {exclusions}",
                     job.HasContent ? 0.47f : 0f, 0.9f, "Compressing Game.zip…");
-                await RunZip(job.SevenZipPath, job.Directory, $"t -bso0 \"{game}\"",
-                    0.9f, 0.97f, "Verifying Game.zip…");
+                if (job.VerifyZip)
+                    await RunZip(job.SevenZipPath, job.Directory, $"t -bso0 \"{game}\"",
+                        0.9f, 0.97f, "Verifying Game.zip…");
 
                 if (job.Copy)
                     await Task.Run(() => VaroniaBuildArtifacts.ValidateGameArchive(game, job.GameId));

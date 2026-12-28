@@ -316,7 +316,7 @@ namespace VaroniaBackOffice
             {
                 label = "Advanced Parameters",
                 keywords = new HashSet<string>
-                    { "Varonia", "Advanced", "Game ID", "Build", "Build Server", "Content Source", "Ortho Source", "7-Zip", "Boundary" },
+                    { "Varonia", "Advanced", "Game ID", "Build", "Build Server", "Content Source", "Ortho Source", "7-Zip", "Zip", "Boundary" },
                 activateHandler = (_, root) =>
                 {
                     content = root;

@@ -16,6 +16,13 @@ namespace VaroniaBackOffice
         internal const string PackagingFolder = ".varonia-packaging";
         private const string PublishingFolder = ".varonia-staging";
 
+        /// <summary>Back office option (Advanced Parameters), on by default: 7-Zip reads every new archive again after compressing it.</summary>
+        internal static bool VerifyZip
+        {
+            get => UnityEditor.EditorPrefs.GetBool("VBO_VerifyZip", true);
+            set => UnityEditor.EditorPrefs.SetBool("VBO_VerifyZip", value);
+        }
+
         internal static string ResolveSevenZip(string configuredPath)
         {
             if (string.IsNullOrWhiteSpace(configuredPath))
