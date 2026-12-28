@@ -150,7 +150,7 @@ namespace VBO_Ultimate.Runtime.Scripts.Input
                              "Fallback Resources lookup par nom — si plusieurs SOs matchent, " +
                              "le premier trouvé est utilisé (potentiellement le mauvais).");
 
-            var allInfos = Resources.LoadAll<_WeaponInfo>("");
+            var allInfos = Resources.LoadAll<_WeaponInfo>(_WeaponInfo.ResourcesFolder);
             string myName = gameObject.name.Replace("(Clone)", "").Trim();
             for (int i = 0; i < allInfos.Length; i++)
             {

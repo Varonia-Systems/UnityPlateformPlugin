@@ -31,7 +31,8 @@ namespace VBO_Ultimate.Runtime.Scripts.Input
         private void AutoFillWeaponList()
         {
             weaponList.Clear();
-            var infos = Resources.LoadAll<_WeaponInfo>("");
+            // Never an empty path: it would load every Resources folder of the game (several GB, long freeze at startup)
+            var infos = Resources.LoadAll<_WeaponInfo>(_WeaponInfo.ResourcesFolder);
             foreach (var info in infos)
             {
                 weaponList.Add(info);

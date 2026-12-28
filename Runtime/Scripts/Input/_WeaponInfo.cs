@@ -24,6 +24,8 @@ namespace VBO_Ultimate.Runtime.Scripts.Input
     [CreateAssetMenu(fileName = "_WeaponInfo", menuName = "VBO/_WeaponInfo")]
     public class _WeaponInfo : ScriptableObject
     {
+        /// <summary>Resources folder of all the weapon infos: a new one must be created there to be found.</summary>
+        public const string ResourcesFolder = "Weapons Devices/__WeaponInfo__";
         
         [Header("Infos")] 
         public int ModelId;
